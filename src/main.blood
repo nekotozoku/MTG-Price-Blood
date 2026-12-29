@@ -1,0 +1,273 @@
+/// MTG Price — Blood Edition
+/// Native desktop GUI window + OpenCode Go Vision + blood-browser scraper + CLI & HTTP server modes.
+namespace mtg_scraper
+
+priv fn write_stdout_line(line: str) needs { std.sys.Stdio } {
+    let _ok = (try std.sys.Stdio.write_out("$line\n")).is_ok()
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    write_stdout_line("MTG Price // Blood Edition v$APP_VERSION\n\nUsage:\n  mtg_scraper.exe                               Launch native D3D12 GUI window\n  mtg_scraper.exe --scan <card> [...]           Scan card prices (Scryfall API USD by default)\n  mtg_scraper.exe --vision <photo|dir> [...]    Recognize cards from photos (OpenCode Go) & price\n  mtg_scraper.exe --serve [port]                Run async HTTP/1.1 JSON API server (default 3001)\n  mtg_scraper.exe --check-update                Check GitHub Releases for a newer version\n  mtg_scraper.exe --version                     Print current version\n  mtg_scraper.exe --help                        Show help\n\nPrice source flags (CLI):\n  --source scryfall                             Official Scryfall API (USD, default)\n  --source cardplace --accept-cardplace         Opt-in cardplace.net RUB adapter (personal use)\n\nEnvironment variables:\n  OPENCODE_GO_KEY     OpenCode Go API key (or save in GUI Settings)")
+}
+
+priv fn run_cli_items(items: Vec<QueueItem>, source: PriceSource) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let browser = resolve_browser()
+    let curl_bin = system_curl_bin()
+    let src_label = if source is .Cardplace { "cardplace.net (RUB, ${browser.label})" } else { "Scryfall API (USD, официальный)" }
+    std.sys.Stdio.eprintln("Price source: $src_label")
+
+    let cancel = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move cancel)
+
+    let results: Vec<ScanResult> = []
+    for item in items {
+        let trimmed = item.name.trim()
+        if trimmed.is_empty() { continue }
+
+        let res = fetch_card_prices_with_retries(source, curl_bin, browser, trimmed, cancel, |msg| {
+            std.sys.Stdio.eprintln(msg)
+        })
+        res.qty = item.qty
+        res.note = item.note.clone()
+
+        if res.success && !res.cards.is_empty() {
+            let c = res.cards[0]
+            let ru = if c.nameRu.is_empty() { "" } else { " (${c.nameRu})" }
+            let qtxt = if res.qty > 1u64 { " [×${res.qty}]" } else { "" }
+            write_stdout_line("[OK] ${c.name}$ru$qtxt | Мин: ${format_price(c.minPrice, c.currency)} | Макс: ${format_price(c.maxPrice, c.currency)} | Сред: ${format_price(c.avgPrice, c.currency)} | Шт: ${c.pricesCount} | ${c.link}")
+        } else {
+            let err = res.error.clone().unwrap_or("Не найдено")
+            write_stdout_line("[ERR] ${res.query} — $err")
+        }
+        results.push(move res)
+    }
+
+    if !results.is_empty() {
+        let sum = compute_collection_summary(results)
+        if sum.total_found > 0u64 {
+            write_stdout_line("\nИтого (${sum.total_found} карт, ${sum.total_copies} шт): Мин ${format_price(sum.sum_min, sum.currency)} | Сред ${format_price(sum.sum_avg, sum.currency)} | Макс ${format_price(sum.sum_max, sum.currency)} | Топ: ${sum.top_card} (${format_price(sum.top_min_price, sum.currency)})")
+        }
+
+        let saved = try {
+            let (fname, fpath) = save_to_markdown(results)?
+            Option<(str, str)>.Some((fname, fpath))
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if saved is .Some((fname, fpath)) {
+            write_stdout_line("Отчёт сохранён: $fpath ($fname)")
+        }
+    }
+
+    0u8
+}
+
+priv fn run_cli_vision(targets: Vec<str>, source: PriceSource) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let key = load_opencode_key()
+    if !validate_api_key(key) {
+        std.sys.Stdio.eprintln("Ошибка: не задан ключ OpenCode Go. Установите OPENCODE_GO_KEY или сохраните ключ в GUI.")
+        return 2u8
+    }
+    let model = load_vision_model()
+    std.sys.Stdio.eprintln("OpenCode Go Vision model: $model")
+
+    let photos: Vec<str> = []
+    for target in targets {
+        if is_image_file(target) && (std.sys.Fs.exists(target) ?? false) {
+            photos.push(target.clone())
+        } else {
+            collect_images_in_dir(target, 0u64, mut photos)
+        }
+    }
+    if photos.is_empty() {
+        std.sys.Stdio.eprintln("Изображения (.jpg/.jpeg/.png/.webp) не найдены.")
+        return 2u8
+    }
+
+    let cfg = VisionConfig {
+        api_key: move key,
+        model: move model,
+        tmp_dir: system_temp_dir(),
+        curl_bin: system_curl_bin(),
+    }
+    let items: Vec<QueueItem> = []
+    for i in 0..photos.len() {
+        let p = photos[i]
+        let fname = leaf_filename(p)
+        std.sys.Stdio.eprintln("Распознавание фото ${i + 1u64}/${photos.len()}: $fname...")
+        match recognize_cards_from_photo(p, cfg) {
+            .Ok(cards) => {
+                std.sys.Stdio.eprintln("  Найдено карт на фото: ${cards.len()}")
+                for c in cards {
+                    items.push(recognized_to_queue_item(c, fname))
+                }
+            }
+            .Err(err) => {
+                std.sys.Stdio.eprintln("  Ошибка ($fname): $err")
+            }
+        }
+    }
+
+    if items.is_empty() {
+        std.sys.Stdio.eprintln("На фотографиях не удалось распознать MTG карты.")
+        return 1u8
+    }
+
+    run_cli_items(items, source)
+}
+
+priv fn parse_cli_source(args: Vec<str>) -> Result<(PriceSource, Vec<str>), str> needs { std.sys.Env, std.sys.Fs } {
+    let want_cardplace = false
+    let explicit_scryfall = false
+    let accepted = false
+    let rest: Vec<str> = []
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--accept-cardplace" {
+            accepted = true
+        } else if a == "--source" && i + 1u64 < args.len() {
+            i += 1u64
+            let val = args[i].trim()
+            if val == "cardplace" {
+                want_cardplace = true
+            } else if val == "scryfall" {
+                explicit_scryfall = true
+            } else {
+                return .Err("Неизвестный источник цен: '$val'. Доступно: scryfall, cardplace")
+            }
+        } else {
+            rest.push(a.clone())
+        }
+        i += 1u64
+    }
+
+    if want_cardplace {
+        if accepted {
+            let _ = save_cardplace_consent(true)
+            return .Ok((.Cardplace, move rest))
+        }
+        if load_cardplace_consent() {
+            return .Ok((.Cardplace, move rest))
+        }
+        return .Err("Источник cardplace.net отключён по умолчанию. Для личного некоммерческого использования передайте флаг --accept-cardplace (или подтвердите согласие в настройках GUI).")
+    }
+
+    if explicit_scryfall {
+        return .Ok((.Scryfall, move rest))
+    }
+
+    .Ok((.Scryfall, move rest))
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw_args = std.os.args()
+    if raw_args.is_empty() {
+        return provide { ui.WindowHost, std.tasks.PoolTasks } {
+            run_gui()
+        }
+    }
+
+    let (cli_source, args) = match parse_cli_source(raw_args) {
+        .Ok(pair) => pair
+        .Err(err) => {
+            std.sys.Stdio.eprintln("Ошибка: $err")
+            return 2u8
+        }
+    }
+
+    if args.is_empty() {
+        return provide { ui.WindowHost, std.tasks.PoolTasks } {
+            run_gui()
+        }
+    }
+
+    let first = args[0]
+    if first == "--help" || first == "-h" {
+        print_help()
+        return 0u8
+    }
+
+    if first == "--version" || first == "-v" {
+        write_stdout_line("MTG Price // Blood Edition v$APP_VERSION")
+        return 0u8
+    }
+
+    if first == "--check-update" {
+        let curl_bin = system_curl_bin()
+        match check_for_updates(curl_bin) {
+            .Ok(info) => {
+                if info.has_update {
+                    write_stdout_line("Update available: v${info.current_version} -> v${info.latest_version}")
+                    write_stdout_line("Release: ${info.release_url}")
+                    if !info.download_url.is_empty() {
+                        write_stdout_line("Binary:  ${info.download_url}")
+                    }
+                } else {
+                    write_stdout_line("Up to date: v${info.current_version} (latest: v${info.latest_version})")
+                }
+                return 0u8
+            }
+            .Err(err) => {
+                std.sys.Stdio.eprintln("Update check failed: $err")
+                return 1u8
+            }
+        }
+    }
+
+    if first == "--serve" {
+        let port: u16 = 3001u16
+        if args.len() > 1u64 {
+            let p = try { std.num.parse_u64(args[1])? } catch {
+                std.Malformed { .. } => 3001u64,
+                std.Overflow { .. } => 3001u64,
+            }
+            if p > 0u64 && p <= 65535u64 {
+                port = p.to_u16()
+            }
+        }
+        return provide { std.tasks.PoolTasks } {
+            run_http_server(port)?
+        }
+    }
+
+    if first == "--vision" {
+        let targets: Vec<str> = []
+        for i in 1u64..args.len() {
+            targets.push(args[i].clone())
+        }
+        if targets.is_empty() {
+            print_help()
+            return 2u8
+        }
+        return run_cli_vision(targets, cli_source)
+    }
+
+    if first == "--scan" {
+        let items: Vec<QueueItem> = []
+        for i in 1u64..args.len() {
+            for c in split_card_input(args[i]) {
+                items.push(QueueItem { name: c.clone(), qty: 1u64, note: "" })
+            }
+        }
+        if items.is_empty() {
+            print_help()
+            return 2u8
+        }
+        return run_cli_items(items, cli_source)
+    }
+
+    let items: Vec<QueueItem> = []
+    for a in args {
+        for c in split_card_input(a) {
+            items.push(QueueItem { name: c.clone(), qty: 1u64, note: "" })
+        }
+    }
+    if !items.is_empty() {
+        return run_cli_items(items, cli_source)
+    }
+
+    provide { ui.WindowHost, std.tasks.PoolTasks } {
+        run_gui()
+    }
+}

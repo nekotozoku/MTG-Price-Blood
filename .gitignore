@@ -1,0 +1,22 @@
+# Build outputs & Blood cache
+*.exe
+*.pdb
+*.obj
+*.lib
+.blood/
+
+# Local scan reports & logs
+results/
+*.log
+
+# Secrets & local config
+.env
+.env.*
+*.key
+opencode-go.key
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

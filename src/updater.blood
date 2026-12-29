@@ -1,0 +1,227 @@
+namespace mtg_scraper
+
+pub const APP_VERSION: str = "0.4.0"
+pub const GITHUB_REPO: str = "nekotozoku/MTG-Price-Blood"
+priv const RELEASES_LATEST_URL: str = "https://api.github.com/repos/nekotozoku/MTG-Price-Blood/releases/latest"
+priv const UPDATER_UA: str = "MTGPriceBloodEdition/0.4.0"
+priv const UPDATER_TIMEOUT_NS: u64 = 15_000_000_000u64
+priv const DOWNLOAD_TIMEOUT_NS: u64 = 120_000_000_000u64
+
+@derive(std.Json)
+pub struct GitHubAsset {
+    pub name: str = ""
+    pub browser_download_url: str = ""
+    pub size: u64 = 0u64
+}
+
+@derive(std.Json)
+pub struct GitHubRelease {
+    pub tag_name: str = ""
+    pub name: str = ""
+    pub html_url: str = ""
+    pub body: str = ""
+    pub assets: Vec<GitHubAsset> = []
+}
+
+pub struct UpdateInfo {
+    pub current_version: str
+    pub latest_version: str
+    pub has_update: bool
+    pub download_url: str
+    pub release_url: str
+    pub asset_size: u64
+}
+
+/// Parses a version string like "v0.4.1" or "0.4.0-beta" into (major, minor, patch).
+pub fn parse_semver(raw: str) -> (u64, u64, u64) {
+    let t = raw.trim()
+    if t.starts_with("v") || t.starts_with("V") {
+        t = t[1..].clone()
+    }
+    let parts: Vec<u64> = []
+    let cur: u64 = 0u64
+    let has_digit = false
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            cur = cur * 10u64 + (b - 48u8).to_u64()
+            has_digit = true
+        } else if b == 46u8 { // '.'
+            parts.push(cur)
+            cur = 0u64
+            has_digit = false
+            if parts.len() >= 3u64 { break }
+        } else {
+            break
+        }
+    }
+    if has_digit && parts.len() < 3u64 {
+        parts.push(cur)
+    }
+    let maj = if parts.len() > 0u64 { parts[0] } else { 0u64 }
+    let min = if parts.len() > 1u64 { parts[1] } else { 0u64 }
+    let pat = if parts.len() > 2u64 { parts[2] } else { 0u64 }
+    (maj, min, pat)
+}
+
+/// Returns true if `latest` is strictly newer than `current`.
+pub fn is_newer_version(current: str, latest: str) -> bool {
+    let (c0, c1, c2) = parse_semver(current)
+    let (l0, l1, l2) = parse_semver(latest)
+    if l0 != c0 { return l0 > c0 }
+    if l1 != c1 { return l1 > c1 }
+    l2 > c2
+}
+
+/// Verifies that a download URL belongs to official GitHub release hosts for this repo.
+pub fn is_trusted_release_url(url: str) -> bool {
+    url.starts_with("https://github.com/nekotozoku/MTG-Price-Blood/releases/download/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+}
+
+/// Checks GitHub Releases for a newer version of MTG Price // Blood Edition.
+pub fn check_for_updates(curl_bin: str) -> Result<UpdateInfo, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: curl_bin.clone(),
+        args: [
+            "-sS",
+            "--max-time", "12",
+            "-H", "User-Agent: $UPDATER_UA",
+            "-H", "Accept: application/vnd.github+json",
+            RELEASES_LATEST_URL,
+        ],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: UPDATER_TIMEOUT_NS,
+        raw_win_args: .None,
+    }
+
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("Failed to launch curl.exe"),
+        std.sys.Nonzero { .. } => return .Err("Network error checking GitHub Releases"),
+    }
+
+    let body = output.stdout.trim()
+    if body.is_empty() {
+        return .Err("Empty response from GitHub API")
+    }
+
+    let rel: GitHubRelease = try { std.json.decode(body)? } catch {
+        std.json.Bad { .. } => return .Err("Invalid GitHub Release JSON"),
+    }
+
+    let tag = rel.tag_name.trim()
+    if tag.is_empty() {
+        return .Err("No published releases found yet")
+    }
+
+    let clean_latest = if tag.starts_with("v") || tag.starts_with("V") { tag[1..].clone() } else { tag.clone() }
+    let dl_url: str = ""
+    let dl_size: u64 = 0u64
+    for asset in rel.assets {
+        if asset.name == "mtg_scraper.exe" && is_trusted_release_url(asset.browser_download_url) {
+            dl_url = asset.browser_download_url.clone()
+            dl_size = asset.size
+            break
+        }
+    }
+
+    let rel_url = if !rel.html_url.trim().is_empty() {
+        rel.html_url.trim()
+    } else {
+        "https://github.com/$GITHUB_REPO/releases/latest"
+    }
+
+    .Ok(UpdateInfo {
+        current_version: APP_VERSION,
+        latest_version: clean_latest.clone(),
+        has_update: is_newer_version(APP_VERSION, clean_latest),
+        download_url: dl_url,
+        release_url: rel_url,
+        asset_size: dl_size,
+    })
+}
+
+/// Downloads the updated mtg_scraper.exe to a temporary file and validates the PE header ("MZ").
+pub fn download_update_binary(curl_bin: str, download_url: str, tmp_dir: str) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_trusted_release_url(download_url) {
+        return .Err("Untrusted release download URL")
+    }
+    let stage_path = std.path.join(tmp_dir, "mtg_scraper_update.exe")
+    let _ = (try std.sys.Fs.remove(stage_path)).is_ok()
+
+    let cmd = std.sys.Command {
+        program: curl_bin.clone(),
+        args: [
+            "-fsSL",
+            "--max-time", "110",
+            "-H", "User-Agent: $UPDATER_UA",
+            "-o", stage_path.clone(),
+            download_url.clone(),
+        ],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: DOWNLOAD_TIMEOUT_NS,
+        raw_win_args: .None,
+    }
+
+    let _out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("Failed to launch curl.exe for download"),
+        std.sys.Nonzero { .. } => return .Err("Failed to download update binary"),
+    }
+
+    let bytes = try { std.sys.Fs.read(stage_path)? } catch {
+        std.sys.IoError { .. } => return .Err("Downloaded update file could not be read"),
+    }
+    let header = std.text.from_utf8_lossy(bytes.view_of())
+    if bytes.len() < 100_000u64 || !header.starts_with("MZ") {
+        let _ = (try std.sys.Fs.remove(stage_path)).is_ok()
+        return .Err("Downloaded file is not a valid Windows executable")
+    }
+
+    .Ok(stage_path)
+}
+
+/// Spawns a detached Windows batch helper that replaces ./mtg_scraper.exe after exit and restarts it.
+pub fn schedule_self_replace_and_restart(stage_exe: str, target_exe: str, tmp_dir: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    let bat_path = std.path.join(tmp_dir, "mtg_blood_apply_update.cmd")
+    let script = "@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nmove /Y \"$stage_exe\" \"$target_exe\" > nul\r\nif exist \"$target_exe\" start \"\" \"$target_exe\"\r\ndel \"%~f0\" > nul 2>&1\r\n"
+
+    let wrote = (try std.sys.write_text(bat_path, script)).is_ok()
+    if !wrote {
+        return .Err("Failed to write update helper script")
+    }
+
+    let cmd = std.sys.Command {
+        program: "cmd",
+        args: ["/c", "start", "", "/min", "cmd", "/c", bat_path],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 10_000_000_000u64,
+        raw_win_args: .None,
+    }
+
+    let _ok = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("Failed to launch update helper"),
+        std.sys.Nonzero { .. } => return .Err("Update helper failed to start"),
+    }
+    .Ok(())
+}
+
+test "parse_semver and is_newer_version compare correctly" {
+    assert parse_semver("v0.4.0") == (0u64, 4u64, 0u64)
+    assert parse_semver("1.12.3-rc1") == (1u64, 12u64, 3u64)
+    assert is_newer_version("0.4.0", "0.4.1")
+    assert is_newer_version("0.4.0", "v0.5.0")
+    assert is_newer_version("0.4.0", "1.0.0")
+    assert !is_newer_version("0.4.0", "0.4.0")
+    assert !is_newer_version("0.4.1", "0.4.0")
+    assert is_trusted_release_url("https://github.com/nekotozoku/MTG-Price-Blood/releases/download/v0.4.0/mtg_scraper.exe")
+    assert !is_trusted_release_url("https://evil.example/mtg_scraper.exe")
+}

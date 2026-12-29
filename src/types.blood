@@ -1,0 +1,167 @@
+namespace mtg_scraper
+
+@derive(std.Json)
+pub struct CardPrice {
+    pub name: str
+    pub nameRu: str
+    pub minPrice: u64
+    pub maxPrice: u64
+    pub avgPrice: u64
+    pub pricesCount: u64
+    pub allPrices: Vec<u64>
+    pub currency: str
+    pub link: str
+}
+
+@derive(std.Json)
+pub struct ScanResult {
+    pub query: str
+    pub cards: Vec<CardPrice>
+    pub success: bool
+    pub error: Option<str>
+    pub qty: u64 = 1u64
+    pub note: str = ""
+}
+
+@derive(std.Json)
+pub struct StatusResponse {
+    pub status: str
+    pub isScanning: bool
+    pub results: Vec<ScanResult>
+}
+
+@derive(std.Json)
+pub struct ScanRequest {
+    pub cards: Vec<str>
+}
+
+@derive(std.Json)
+pub struct ResultsEnvelope {
+    pub results: Vec<ScanResult>
+}
+
+@derive(std.Json)
+pub struct ScanStartedResponse {
+    pub message: str
+    pub cardsCount: u64
+}
+
+@derive(std.Json)
+pub struct SearchEvalResult {
+    pub found: bool
+    pub href: str
+    pub name: str
+}
+
+@derive(std.Json)
+pub struct DetailEvalResult {
+    pub title: str
+    pub ru: str
+    pub prices: Vec<u64>
+}
+
+@derive(std.Json)
+pub struct RecognizedCard {
+    pub name: str = ""
+    pub name_ru: str = ""
+    pub set_code: str = ""
+    pub foil: bool = false
+    pub qty: u64 = 1u64
+}
+
+@derive(std.Json)
+pub struct VisionCardsResponse {
+    pub cards: Vec<RecognizedCard> = []
+}
+
+pub struct VisionConfig {
+    pub api_key: str
+    pub model: str
+    pub tmp_dir: str
+    pub curl_bin: str
+}
+
+pub struct QueueItem {
+    pub name: str
+    pub qty: u64 = 1u64
+    pub note: str = ""
+}
+
+pub struct BrowserCmd {
+    pub program: str
+    pub prefix_args: Vec<str>
+    pub label: str
+}
+
+@derive(Copy, Eq)
+pub enum AppLang {
+    En
+    Ru
+}
+
+@derive(Copy, Eq)
+pub enum PriceSource {
+    Scryfall
+    Cardplace
+}
+
+@derive(std.Json)
+pub struct ScryfallPrices {
+    pub usd: Option<str> = .None
+    pub usd_foil: Option<str> = .None
+    pub eur: Option<str> = .None
+    pub eur_foil: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ScryfallCard {
+    pub object: str = ""
+    pub name: str = ""
+    pub printed_name: str = ""
+    pub set_name: str = ""
+    pub scryfall_uri: str = ""
+    pub prints_search_uri: str = ""
+    pub details: str = ""
+    pub prices: ScryfallPrices = ScryfallPrices {}
+}
+
+@derive(std.Json)
+pub struct ScryfallList {
+    pub object: str = ""
+    pub data: Vec<ScryfallCard> = []
+    pub details: str = ""
+}
+
+pub enum WorkerJob {
+    Scan {
+        pub items: Vec<QueueItem>
+        pub source: PriceSource
+        pub curl_bin: str
+        pub browser: BrowserCmd
+    }
+    Vision {
+        pub photo_paths: Vec<str>
+        pub vision: VisionConfig
+        pub auto_scan: bool
+        pub source: PriceSource
+        pub browser: BrowserCmd
+    }
+    CheckUpdate {
+        pub curl_bin: str
+    }
+    DownloadUpdate {
+        pub curl_bin: str
+        pub download_url: str
+        pub tmp_dir: str
+    }
+}
+
+pub enum WorkerEvent {
+    Status { pub text: str, pub done: u64, pub total: u64 }
+    VisionFound { pub items: Vec<QueueItem>, pub photo_name: str, pub done: u64, pub total: u64 }
+    VisionError { pub photo_name: str, pub error: str, pub done: u64, pub total: u64 }
+    CardDone { pub result: ScanResult, pub done: u64, pub total: u64 }
+    Finished { pub report_file: Option<str>, pub report_path: Option<str>, pub stopped: bool, pub summary: str }
+    UpdateChecked { pub info: Result<UpdateInfo, str> }
+    UpdateDownloaded { pub staged_path: Result<str, str> }
+}

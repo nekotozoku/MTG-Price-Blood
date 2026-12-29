@@ -1,0 +1,121 @@
+namespace mtg_scraper
+
+priv const RESULTS_DIR: str = "./results"
+
+pub struct CollectionSummary {
+    pub total_found: u64 = 0u64
+    pub total_copies: u64 = 0u64
+    pub sum_min: u64 = 0u64
+    pub sum_avg: u64 = 0u64
+    pub sum_max: u64 = 0u64
+    pub top_card: str = ""
+    pub top_min_price: u64 = 0u64
+    pub currency: str = "USD"
+}
+
+pub fn compute_collection_summary(results: Vec<ScanResult>) -> CollectionSummary {
+    let s = CollectionSummary {}
+    let has_currency = false
+    for res in results {
+        if !res.success || res.cards.is_empty() { continue }
+        let c = res.cards[0]
+        if !has_currency && !c.currency.is_empty() {
+            s.currency = c.currency.clone()
+            has_currency = true
+        }
+        let q = if res.qty == 0u64 { 1u64 } else { res.qty }
+        s.total_found += 1u64
+        s.total_copies += q
+        s.sum_min += c.minPrice * q
+        s.sum_avg += c.avgPrice * q
+        s.sum_max += c.maxPrice * q
+        if c.minPrice > s.top_min_price {
+            s.top_min_price = c.minPrice
+            s.top_card = if !c.name.is_empty() { c.name.clone() } else { res.query.clone() }
+        }
+    }
+    s
+}
+
+pub fn save_to_markdown(results: Vec<ScanResult>) -> (str, str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(RESULTS_DIR)?
+
+    let wall = std.sys.Clock.wall()
+    let timestamp = std.time.format_rfc3339(wall).replace(":", "-").replace(".", "-")
+    let filename = "cards_$timestamp.md"
+    let filepath = std.path.join(RESULTS_DIR, filename)
+
+    let summary = compute_collection_summary(results)
+
+    let content: str = "# Результаты поиска и сравнения MTG карт\n\n"
+    content.push("**Дата (UTC):** ${std.time.format_rfc3339(wall)}\n")
+    let src_name = if summary.currency == "RUB" { "cardplace.net (RUB)" } else { "Scryfall API (USD)" }
+    content.push("**Источник цен:** $src_name\n\n")
+
+    if summary.total_found > 0u64 {
+        content.push("## Сводка по набору\n\n")
+        content.push("| Показатель | Значение |\n")
+        content.push("|------------|----------|\n")
+        content.push("| Найдено уникальных карт | ${summary.total_found} (копий: ${summary.total_copies}) |\n")
+        content.push("| Суммарная мин. стоимость | **${format_price(summary.sum_min, summary.currency)}** |\n")
+        content.push("| Суммарная средняя стоимость | **${format_price(summary.sum_avg, summary.currency)}** |\n")
+        content.push("| Суммарная макс. стоимость | **${format_price(summary.sum_max, summary.currency)}** |\n")
+        if !summary.top_card.is_empty() {
+            content.push("| Самая дорогая карта (по мин. цене) | **${summary.top_card}** (${format_price(summary.top_min_price, summary.currency)}) |\n")
+        }
+        content.push("\n")
+    }
+
+    content.push("## Сравнительная таблица (от дорогих к дешёвым)\n\n")
+    content.push("| Запрос | Название | Название (RU) | Кол-во | Мин. цена | Средняя | Макс. цена | Предложений | Примечание | Ссылка |\n")
+    content.push("|--------|----------|---------------|--------|-----------|---------|------------|-------------|------------|--------|\n")
+
+    // Build index list sorted by minPrice descending
+    let order: Vec<u64> = []
+    for i in 0..results.len() {
+        order.push(i)
+    }
+    let n = order.len()
+    let i: u64 = 0u64
+    while i < n {
+        let best = i
+        let j = i + 1u64
+        while j < n {
+            let ra = results[order[best]]
+            let rb = results[order[j]]
+            let pa = if ra.success && !ra.cards.is_empty() { ra.cards[0].minPrice } else { 0u64 }
+            let pb = if rb.success && !rb.cards.is_empty() { rb.cards[0].minPrice } else { 0u64 }
+            if pb > pa {
+                best = j
+            }
+            j += 1u64
+        }
+        if best != i {
+            order.swap(i, best)
+        }
+        i += 1u64
+    }
+
+    for idx in order {
+        let result = results[idx]
+        let q = if result.qty == 0u64 { 1u64 } else { result.qty }
+        let note = if result.note.is_empty() { "—" } else { result.note }
+
+        if result.success && !result.cards.is_empty() {
+            for card in result.cards {
+                let name = if card.name.is_empty() { "—" } else { card.name }
+                let name_ru = if card.nameRu.is_empty() { "—" } else { card.nameRu }
+                let count = std.text.show(card.pricesCount)
+                let link_lbl = if card.currency == "RUB" { "Купить" } else { "Scryfall" }
+                content.push("| ${result.query} | $name | $name_ru | ×$q | ${format_price(card.minPrice, card.currency)} | ${format_price(card.avgPrice, card.currency)} | ${format_price(card.maxPrice, card.currency)} | $count | $note | [$link_lbl](${card.link}) |\n")
+            }
+        } else {
+            let err_str = result.error.clone().unwrap_or("Карты не найдены")
+            content.push("| ${result.query} | — | — | ×$q | — | — | — | 0 | ❌ $err_str | — |\n")
+        }
+    }
+
+    content.push("\n")
+    std.sys.write_text(filepath, content)?
+    (filename, filepath)
+}

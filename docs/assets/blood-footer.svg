@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 92" width="1200" height="92" role="img" aria-label="Forged in Blood">
+  <g shape-rendering="crispEdges">
+    <rect width="1200" height="92" fill="#000000"/>
+    <rect x="2" y="2" width="1196" height="88" fill="none" stroke="#520008" stroke-width="2"/>
+    <rect x="0" y="0" width="1200" height="4" fill="#D90416"/>
+    <rect x="-180" y="0" width="180" height="4" fill="#FF1428">
+      <animate attributeName="x" from="-180" to="1240" dur="2.8s" repeatCount="indefinite"/>
+    </rect>
+    <!-- Top drip teeth -->
+    <g fill="#D90416">
+      <rect x="40" y="4" width="6" height="12"/><rect x="140" y="4" width="6" height="20"/>
+      <rect x="280" y="4" width="6" height="14"/><rect x="440" y="4" width="6" height="18"/>
+      <rect x="760" y="4" width="6" height="18"/><rect x="920" y="4" width="6" height="14"/>
+      <rect x="1060" y="4" width="6" height="20"/><rect x="1150" y="4" width="6" height="12"/>
+    </g>
+    <rect x="140" y="24" width="6" height="6" fill="#FF1428">
+      <animate attributeName="y" values="24;84" dur="1.9s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;0" dur="1.9s" repeatCount="indefinite"/>
+    </rect>
+    <rect x="1060" y="24" width="6" height="6" fill="#FF1428">
+      <animate attributeName="y" values="24;84" dur="2.1s" begin="0.7s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;0" dur="2.1s" begin="0.7s" repeatCount="indefinite"/>
+    </rect>
+
+    <!-- Center text -->
+    <text x="600" y="46" text-anchor="middle" font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-size="18" font-weight="900" letter-spacing="4" fill="#FFFFFF">
+      FORGED IN <tspan fill="#FF1428">BLOOD</tspan>  //  DIRECT3D 12  //  MIT LICENSE
+    </text>
+    <text x="600" y="70" text-anchor="middle" font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-size="12" letter-spacing="2" fill="#A8A8A8">
+      MTG PRICE · BLOOD EDITION  —  ZERO ELECTRON · ZERO TELEMETRY · 100% NATIVE
+    </text>
+  </g>
+</svg>

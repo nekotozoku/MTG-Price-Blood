@@ -1,0 +1,626 @@
+namespace mtg_scraper
+
+priv const MAX_RETRIES: u64 = 3
+priv const RETRY_DELAY_MS: i64 = 1_500
+priv const SCRYFALL_POLITE_DELAY_MS: i64 = 110
+priv const BROWSER_TIMEOUT_NS: u64 = 35_000_000_000u64
+priv const SCRYFALL_TIMEOUT_NS: u64 = 20_000_000_000u64
+priv const SCRYFALL_UA: str = "MTGPriceBloodEdition/1.0"
+
+priv const SEARCH_EVAL_JS: str = "(() => { const a = document.querySelector('a[href*=\"/store/single/\"]'); if (!a) return { found: false, href: '', name: '' }; const m = a.href.match(/\\/store\\/single\\/([^\\/?#]+)/); let name = ''; if (m) { try { name = decodeURIComponent(m[1]).replace(/\\+/g, ' '); } catch (_) { name = m[1].replace(/\\+/g, ' '); } } return { found: true, href: a.href, name }; })()"
+
+priv const DETAIL_EVAL_JS: str = "(() => { const ruEl = document.querySelector('.name-ru, .italic.name-ru'); const h1 = document.querySelector('h1'); const prices = Array.from(document.querySelectorAll('td.search-card-price .catalog-rate-price b')).map(e => parseInt((e.textContent || '').replace(/[^0-9]/g, ''), 10)).filter(n => Number.isFinite(n) && n > 0); return { title: h1 ? h1.textContent.trim() : '', ru: ruEl ? ruEl.textContent.trim() : '', prices }; })()"
+
+/// Resolves the fastest available blood-browser executable:
+/// 1. BLOOD_BROWSER_BIN env var
+/// 2. ./blood-browser.exe
+/// 3. Cached native binary inside %LOCALAPPDATA%\npm-cache\_npx
+/// 4. Fallback: npx -y @context-dot-dev/blood-browser
+pub fn resolve_browser() -> BrowserCmd needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOOD_BROWSER_BIN") is .Some(env_bin) {
+        let trimmed = env_bin.trim()
+        if !trimmed.is_empty() && (std.sys.Fs.exists(trimmed) ?? false) {
+            return BrowserCmd {
+                program: trimmed,
+                prefix_args: [],
+                label: "blood-browser (env)",
+            }
+        }
+    }
+
+    if std.sys.Fs.exists("./blood-browser.exe") ?? false {
+        return BrowserCmd {
+            program: "./blood-browser.exe",
+            prefix_args: [],
+            label: "blood-browser (local)",
+        }
+    }
+
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(local_app) {
+        let npx_root = std.path.join(local_app, "npm-cache\\_npx")
+        let entries = try { std.sys.Fs.list(npx_root)? } catch { std.sys.IoError { .. } => [] }
+        for entry in entries {
+            let candidate = std.path.join(
+                std.path.join(npx_root, entry.name),
+                "node_modules\\@context-dot-dev\\blood-browser-win32-x64\\bin\\blood-browser.exe",
+            )
+            if std.sys.Fs.exists(candidate) ?? false {
+                return BrowserCmd {
+                    program: candidate,
+                    prefix_args: [],
+                    label: "blood-browser (native)",
+                }
+            }
+        }
+    }
+
+    BrowserCmd {
+        program: "npx",
+        prefix_args: ["-y", "@context-dot-dev/blood-browser"],
+        label: "npx blood-browser",
+    }
+}
+
+/// Percent-encodes UTF-8 bytes for URL query parameters.
+pub fn url_encode(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+            || c == 45u8 || c == 95u8 || c == 46u8 || c == 126u8 {
+            out.push_byte(c)
+        } else if c == 32u8 {
+            out.push("%20")
+        } else {
+            let hex = std.enc.hex_str([c])
+            out.push("%$hex")
+        }
+    }
+    out
+}
+
+/// Splits user input (lines, commas, semicolons) into cleaned card names.
+pub fn split_card_input(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let normalized = raw.replace("\r\n", "\n").replace("\r", "\n").replace(";", "\n").replace(",", "\n")
+    for line in normalized.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t.starts_with("#") || t.starts_with("//") { continue }
+        out.push(t)
+    }
+    out
+}
+
+/// Extracts the JSON object substring `{...}` from blood-browser stdout.
+pub fn extract_json_object(raw: str) -> str {
+    let trimmed = raw.trim()
+    let start = trimmed.find("{") ?? return trimmed
+    let end: u64 = trimmed.len()
+    let i = trimmed.len()
+    while i > start {
+        i -= 1u64
+        if trimmed.byte(i) == 125u8 { // '}'
+            end = i + 1u64
+            break
+        }
+    }
+    if end > start { trimmed[start..end].clone() } else { trimmed }
+}
+
+/// Normalizes cardplace href into a full https URL.
+pub fn normalize_cardplace_url(href: str) -> str {
+    let t = href.trim()
+    if t.starts_with("http://") || t.starts_with("https://") {
+        t
+    } else if t.starts_with("/") {
+        "https://cardplace.net$t"
+    } else {
+        "https://cardplace.net/$t"
+    }
+}
+
+priv fn run_browser_eval(
+    browser: BrowserCmd,
+    url: str,
+    script: str,
+    delay_ms: str,
+) -> Result<str, str> needs { std.sys.Process } {
+    let args: Vec<str> = []
+    for a in browser.prefix_args {
+        args.push(a.clone())
+    }
+    args.push("eval")
+    args.push("--block")
+    args.push("image")
+    args.push("--block")
+    args.push("font")
+    args.push("--block")
+    args.push("media")
+    args.push("--wait-until")
+    args.push("networkidle0")
+    args.push("--delay-ms")
+    args.push(delay_ms.clone())
+    args.push("--timeout")
+    args.push("25000")
+    args.push("--script")
+    args.push(script.clone())
+    args.push(url.clone())
+
+    let cmd = std.sys.Command {
+        program: browser.program.clone(),
+        args: move args,
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: BROWSER_TIMEOUT_NS,
+        raw_win_args: .None,
+    }
+
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("Не удалось запустить blood-browser"),
+        std.sys.Nonzero { .. } => return .Err("blood-browser завершился с ошибкой"),
+    }
+
+    let json_text = extract_json_object(output.stdout)
+    if json_text.is_empty() {
+        return .Err("Пустой ответ от blood-browser")
+    }
+    .Ok(json_text)
+}
+
+/// Searches a single card on cardplace.net via blood-browser eval.
+pub fn search_card(browser: BrowserCmd, card_name: str) -> Result<Vec<CardPrice>, str> needs { std.sys.Process } {
+    let encoded = url_encode(card_name)
+    let search_url = "https://cardplace.net/collection/?query=$encoded#result"
+
+    let search_json = match run_browser_eval(browser, search_url, SEARCH_EVAL_JS, "1500") {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+
+    let search_res: SearchEvalResult = try { std.json.decode(search_json)? } catch {
+        std.json.Bad { .. } => return .Err("Некорректный JSON поиска")
+    }
+
+    if !search_res.found || search_res.href.trim().is_empty() {
+        return .Err("Карта не найдена на cardplace.net")
+    }
+
+    let full_url = normalize_cardplace_url(search_res.href)
+
+    let detail_json = match run_browser_eval(browser, full_url, DETAIL_EVAL_JS, "800") {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+
+    let detail_res: DetailEvalResult = try { std.json.decode(detail_json)? } catch {
+        std.json.Bad { .. } => return .Err("Некорректный JSON страницы карты")
+    }
+
+    if detail_res.prices.is_empty() {
+        return .Err("Нет предложений / цен в наличии")
+    }
+
+    let prices = detail_res.prices
+    prices.sort()
+
+    let count = prices.len()
+    let min_price = prices[0]
+    let max_price = prices[count - 1u64]
+    let sum: u64 = 0u64
+    for p in prices {
+        sum += p
+    }
+    let avg_price = (sum + count / 2u64) / count
+
+    let final_name = if !detail_res.title.trim().is_empty() {
+        detail_res.title.trim()
+    } else if !search_res.name.trim().is_empty() {
+        search_res.name.trim()
+    } else {
+        card_name.clone()
+    }
+
+    .Ok([CardPrice {
+        name: final_name,
+        nameRu: detail_res.ru.trim(),
+        minPrice: min_price,
+        maxPrice: max_price,
+        avgPrice: avg_price,
+        pricesCount: count,
+        allPrices: move prices,
+        currency: "RUB",
+        link: full_url,
+    }])
+}
+
+/// Scrapes a list of cards sequentially with retries, cancellation check, and optional event sink.
+pub fn scrape_card_with_retries(
+    browser: BrowserCmd,
+    card_name: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    on_attempt: |str| -> (),
+) -> ScanResult needs { std.sys.Process, std.sys.Clock } {
+    let trimmed = card_name.trim()
+    let last_error = "Карты не найдены"
+
+    for attempt in 1u64..=MAX_RETRIES {
+        if cancel.with(|a| a.load(.Acquire)) {
+            return ScanResult {
+                query: trimmed.clone(),
+                cards: [],
+                success: false,
+                error: .Some("Остановлено пользователем"),
+            }
+        }
+
+        on_attempt("Поиск \"$trimmed\" (попытка $attempt/$MAX_RETRIES)...")
+
+        match search_card(browser, trimmed) {
+            .Ok(cards) => {
+                if !cards.is_empty() {
+                    return ScanResult {
+                        query: trimmed.clone(),
+                        cards: move cards,
+                        success: true,
+                        error: .None,
+                    }
+                }
+                last_error = "Карты не найдены"
+            }
+            .Err(err) => {
+                last_error = move err
+            }
+        }
+
+        if attempt < MAX_RETRIES && !cancel.with(|a| a.load(.Acquire)) {
+            std.time.sleep(std.time.millis(RETRY_DELAY_MS))
+        }
+    }
+
+    ScanResult {
+        query: trimmed.clone(),
+        cards: [],
+        success: false,
+        error: .Some(last_error),
+    }
+}
+
+/// Parses a decimal USD string like "0.83", "12.5", "686.65", "4" into integer cents.
+pub fn parse_usd_cents(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let dollars: u64 = 0u64
+    let cents: u64 = 0u64
+    let frac_digits: u64 = 0u64
+    let in_frac = false
+    let has_digit = false
+
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == 46u8 { // '.'
+            if in_frac { return .None }
+            in_frac = true
+        } else if b >= 48u8 && b <= 57u8 {
+            has_digit = true
+            let d = (b - 48u8).to_u64()
+            if !in_frac {
+                dollars = dollars * 10u64 + d
+            } else if frac_digits < 2u64 {
+                cents = cents * 10u64 + d
+                frac_digits += 1u64
+            }
+        } else {
+            return .None
+        }
+    }
+
+    if !has_digit { return .None }
+    if frac_digits == 1u64 {
+        cents = cents * 10u64
+    }
+    let total = dollars * 100u64 + cents
+    if total == 0u64 { .None } else { .Some(total) }
+}
+
+priv fn scryfall_http_get(curl_bin: str, url: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: curl_bin.clone(),
+        args: [
+            "-sS",
+            "--max-time", "15",
+            "-H", "User-Agent: $SCRYFALL_UA",
+            "-H", "Accept: application/json",
+            url.clone(),
+        ],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: SCRYFALL_TIMEOUT_NS,
+        raw_win_args: .None,
+    }
+
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("Не удалось запустить curl.exe для Scryfall API"),
+        std.sys.Nonzero { .. } => return .Err("Ошибка сети при запросе к Scryfall API"),
+    }
+
+    let body = output.stdout.trim()
+    if body.is_empty() {
+        return .Err("Пустой ответ от Scryfall API")
+    }
+    .Ok(body)
+}
+
+priv fn collect_scryfall_usd_cents(cards: Vec<ScryfallCard>, use_foil: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in cards {
+        let p_opt = if use_foil { c.prices.usd_foil } else { c.prices.usd }
+        if p_opt is .Some(ps) {
+            if parse_usd_cents(ps) is .Some(cents) {
+                out.push(cents)
+            }
+        }
+    }
+    out
+}
+
+/// Fetches live USD prices across printings via the official public Scryfall API.
+pub fn search_card_scryfall(curl_bin: str, card_name: str) -> Result<Vec<CardPrice>, str> needs { std.sys.Process, std.sys.Clock } {
+    let encoded = url_encode(card_name)
+    let named_url = "https://api.scryfall.com/cards/named?fuzzy=$encoded"
+
+    let body = match scryfall_http_get(curl_bin, named_url) {
+        .Ok(b) => b
+        .Err(e) => return .Err(e)
+    }
+
+    let matched: ScryfallCard = try { std.json.decode(body)? } catch {
+        std.json.Bad { .. } => return .Err("Некорректный JSON от Scryfall API")
+    }
+
+    // Fallback to multilingual search (e.g. Russian card names) if /cards/named didn't match
+    if matched.object == "error" || matched.name.trim().is_empty() {
+        std.time.sleep(std.time.millis(SCRYFALL_POLITE_DELAY_MS))
+        let multi_url = "https://api.scryfall.com/cards/search?q=$encoded&include_multilingual=true&unique=cards"
+        let multi_body = match scryfall_http_get(curl_bin, multi_url) {
+            .Ok(b) => b
+            .Err(_) => {
+                let d = if matched.details.is_empty() { "Карта не найдена в Scryfall" } else { matched.details }
+                return .Err(d)
+            }
+        }
+        let list: ScryfallList = try { std.json.decode(multi_body)? } catch {
+            std.json.Bad { .. } => return .Err("Карта не найдена в Scryfall")
+        }
+        if list.object == "error" || list.data.is_empty() {
+            let d = if !list.details.is_empty() { list.details } else if !matched.details.is_empty() { matched.details } else { "Карта не найдена в Scryfall" }
+            return .Err(d)
+        }
+        matched = list.data[0].clone()
+    }
+
+    let prices: Vec<u64> = []
+    if !matched.prints_search_uri.trim().is_empty() {
+        std.time.sleep(std.time.millis(SCRYFALL_POLITE_DELAY_MS))
+        if scryfall_http_get(curl_bin, matched.prints_search_uri) is .Ok(prints_body) {
+            let parsed_list = try {
+                Option<ScryfallList>.Some(std.json.decode(prints_body)?)
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            if parsed_list is .Some(plist) {
+                prices = collect_scryfall_usd_cents(plist.data, false)
+                if prices.is_empty() {
+                    prices = collect_scryfall_usd_cents(plist.data, true)
+                }
+            }
+        }
+    }
+
+    if prices.is_empty() {
+        if matched.prices.usd is .Some(ps) {
+            if parse_usd_cents(ps) is .Some(c) { prices.push(c) }
+        }
+    }
+    if prices.is_empty() {
+        if matched.prices.usd_foil is .Some(ps) {
+            if parse_usd_cents(ps) is .Some(c) { prices.push(c) }
+        }
+    }
+
+    if prices.is_empty() {
+        return .Err("Нет USD-цен в Scryfall для этой карты")
+    }
+
+    prices.sort()
+    let count = prices.len()
+    let min_price = prices[0]
+    let max_price = prices[count - 1u64]
+    let sum: u64 = 0u64
+    for p in prices {
+        sum += p
+    }
+    let avg_price = (sum + count / 2u64) / count
+
+    let final_name = if !matched.name.trim().is_empty() { matched.name.trim() } else { card_name.clone() }
+    let ru_or_set = if !matched.printed_name.trim().is_empty() {
+        matched.printed_name.trim()
+    } else {
+        matched.set_name.trim()
+    }
+    let link = if !matched.scryfall_uri.trim().is_empty() {
+        matched.scryfall_uri.trim()
+    } else {
+        "https://scryfall.com/search?q=$encoded"
+    }
+
+    .Ok([CardPrice {
+        name: final_name,
+        nameRu: ru_or_set,
+        minPrice: min_price,
+        maxPrice: max_price,
+        avgPrice: avg_price,
+        pricesCount: count,
+        allPrices: move prices,
+        currency: "USD",
+        link,
+    }])
+}
+
+/// Fetches prices for a single card from the selected source (Scryfall API default or opt-in cardplace.net).
+pub fn fetch_card_prices_with_retries(
+    source: PriceSource,
+    curl_bin: str,
+    browser: BrowserCmd,
+    card_name: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    on_attempt: |str| -> (),
+) -> ScanResult needs { std.sys.Process, std.sys.Clock } {
+    match source {
+        .Cardplace => scrape_card_with_retries(browser, card_name, cancel, on_attempt)
+        .Scryfall => {
+            let trimmed = card_name.trim()
+            let last_error = "Карта не найдена в Scryfall"
+            for attempt in 1u64..=2u64 {
+                if cancel.with(|a| a.load(.Acquire)) {
+                    return ScanResult {
+                        query: trimmed.clone(),
+                        cards: [],
+                        success: false,
+                        error: .Some("Остановлено пользователем"),
+                    }
+                }
+                on_attempt("Scryfall API: \"$trimmed\" (попытка $attempt/2)...")
+                match search_card_scryfall(curl_bin, trimmed) {
+                    .Ok(cards) => {
+                        if !cards.is_empty() {
+                            std.time.sleep(std.time.millis(SCRYFALL_POLITE_DELAY_MS))
+                            return ScanResult {
+                                query: trimmed.clone(),
+                                cards: move cards,
+                                success: true,
+                                error: .None,
+                            }
+                        }
+                        last_error = "Карта не найдена в Scryfall"
+                    }
+                    .Err(err) => {
+                        last_error = move err
+                    }
+                }
+                if attempt < 2u64 && !cancel.with(|a| a.load(.Acquire)) {
+                    std.time.sleep(std.time.millis(500))
+                }
+            }
+            ScanResult {
+                query: trimmed.clone(),
+                cards: [],
+                success: false,
+                error: .Some(last_error),
+            }
+        }
+    }
+}
+
+/// Formats integer rubles with spaces: 12345 -> "12 345 ₽"
+pub fn format_rub(price: u64) -> str {
+    let s = std.text.show(price)
+    let len = s.len()
+    if len <= 3u64 {
+        return "$s ₽"
+    }
+    let out: str = ""
+    for i in 0..len {
+        let rem = len - i
+        if i > 0u64 && rem % 3u64 == 0u64 {
+            out.push(" ")
+        }
+        let b = s.byte(i)
+        if b < 128u8 {
+            out.push_byte(b)
+        }
+    }
+    out.push(" ₽")
+    out
+}
+
+/// Formats integer US cents: 83 -> "$0.83", 125050 -> "$1 250.50"
+pub fn format_usd(cents: u64) -> str {
+    let whole = cents / 100u64
+    let frac = cents % 100u64
+    let ws = std.text.show(whole)
+    let wlen = ws.len()
+    let out: str = "$"
+    for i in 0..wlen {
+        let rem = wlen - i
+        if i > 0u64 && rem % 3u64 == 0u64 {
+            out.push(" ")
+        }
+        let b = ws.byte(i)
+        if b < 128u8 {
+            out.push_byte(b)
+        }
+    }
+    out.push(".")
+    if frac < 10u64 {
+        out.push("0")
+    }
+    out.push(std.text.show(frac))
+    out
+}
+
+/// Formats price according to currency ("USD" in cents, otherwise "RUB" in whole rubles).
+pub fn format_price(amount: u64, currency: str) -> str {
+    if currency == "USD" {
+        format_usd(amount)
+    } else {
+        format_rub(amount)
+    }
+}
+
+test "url_encode ascii and spaces" {
+    assert url_encode("Lightning Bolt") == "Lightning%20Bolt"
+    assert url_encode("Oath_of-Liliana.1") == "Oath_of-Liliana.1"
+}
+
+test "split_card_input handles lines commas comments" {
+    let cards = split_card_input("Lightning Bolt\n# comment\nSol Ring, Oath of Liliana; Counterspell\r\n\n")
+    assert cards.len() == 4u64
+    assert cards[0] == "Lightning Bolt"
+    assert cards[1] == "Sol Ring"
+    assert cards[2] == "Oath of Liliana"
+    assert cards[3] == "Counterspell"
+}
+
+test "extract_json_object strips extra lines" {
+    let s = extract_json_object("warning line\n{\"found\":true,\"href\":\"https://cardplace.net/store/single/Sol+Ring/\",\"name\":\"Sol Ring\"}\n")
+    let parsed: SearchEvalResult = std.json.decode(s)?
+    assert parsed.found
+    assert parsed.name == "Sol Ring"
+}
+
+test "normalize_cardplace_url handles relative and absolute" {
+    assert normalize_cardplace_url("/store/single/Sol+Ring/") == "https://cardplace.net/store/single/Sol+Ring/"
+    assert normalize_cardplace_url("https://cardplace.net/store/single/Sol+Ring/") == "https://cardplace.net/store/single/Sol+Ring/"
+}
+
+test "format_rub inserts thousands spaces" {
+    assert format_rub(186u64) == "186 ₽"
+    assert format_rub(1500u64) == "1 500 ₽"
+    assert format_rub(1250000u64) == "1 250 000 ₽"
+}
+
+test "parse_usd_cents and format_price handle USD cents" {
+    assert parse_usd_cents("0.83") == .Some(83u64)
+    assert parse_usd_cents("12.5") == .Some(1250u64)
+    assert parse_usd_cents("686.65") == .Some(68665u64)
+    assert parse_usd_cents("4") == .Some(400u64)
+    assert parse_usd_cents("") == .None
+    assert format_price(83u64, "USD") == "$0.83"
+    assert format_price(125050u64, "USD") == "$1 250.50"
+    assert format_price(1500u64, "RUB") == "1 500 ₽"
+}

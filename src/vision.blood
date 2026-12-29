@@ -1,0 +1,434 @@
+namespace mtg_scraper
+
+priv const OPENCODE_GO_URL: str = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+priv const MAX_RAW_IMAGE_BYTES: u64 = 1_800_000u64
+
+priv const VISION_SYSTEM_PROMPT: str = "You are an expert Magic: The Gathering card identifier. Inspect the image carefully and identify ALL visible MTG cards (1 card, a stack, or a binder page with multiple cards). For each card output its exact official English card name (or Russian name in name_ru if printed in Russian and English is unclear), optional 3-letter set_code, whether it looks foil, and qty (count of identical copies visible). Return ONLY valid JSON with no markdown or extra text: {\"cards\":[{\"name\":\"Lightning Bolt\",\"name_ru\":\"\",\"set_code\":\"M11\",\"foil\":false,\"qty\":1}]}. If no MTG cards are visible return {\"cards\":[]}."
+
+pub fn vision_models() -> Vec<str> {
+    [
+        "deepseek-v4.1-flash",
+        "kimi-k3.1-pro",
+        "kimi-k3.2-flash",
+        "hy4-flash",
+        "glm-5.4",
+        "glm-5.3-flash",
+    ]
+}
+
+pub fn validate_api_key(key: str) -> bool {
+    let k = key.trim()
+    if k.len() < 12u64 || k.len() > 4096u64 { return false }
+    for i in 0..k.len() {
+        let c = k.byte(i)
+        if c <= 32u8 || c >= 127u8 || c == 34u8 || c == 92u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    std.path.join(base, "MTGPriceScraper")
+}
+
+pub fn load_opencode_key() -> str needs { std.sys.Env, std.sys.Fs } {
+    let key_path = std.path.join(config_dir(), "opencode-go.key")
+    let saved = (std.sys.Fs.read_text(key_path) ?? "").trim()
+    if validate_api_key(saved) {
+        return saved
+    }
+    if std.sys.Env.var("OPENCODE_GO_KEY") is .Some(v) {
+        let t = v.trim()
+        if validate_api_key(t) { return t }
+    }
+    if std.sys.Env.var("OPENCODE_API_KEY") is .Some(v) {
+        let t = v.trim()
+        if validate_api_key(t) { return t }
+    }
+    ""
+}
+
+pub fn save_opencode_key(key: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let trimmed = key.trim()
+    if !validate_api_key(trimmed) { return false }
+    let dir = config_dir()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let key_path = std.path.join(dir, "opencode-go.key")
+    (try std.sys.write_text(key_path, trimmed)).is_ok()
+}
+
+pub fn clear_opencode_key() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let key_path = std.path.join(config_dir(), "opencode-go.key")
+    (try std.sys.Fs.remove(key_path)).is_ok()
+}
+
+pub fn load_vision_model() -> str needs { std.sys.Env, std.sys.Fs } {
+    let model_path = std.path.join(config_dir(), "vision-model.txt")
+    let saved = (std.sys.Fs.read_text(model_path) ?? "").trim()
+    for m in vision_models() {
+        if saved == m { return saved }
+    }
+    "deepseek-v4.1-flash"
+}
+
+pub fn save_vision_model(model: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let model_path = std.path.join(dir, "vision-model.txt")
+    (try std.sys.write_text(model_path, model.trim())).is_ok()
+}
+
+pub fn load_cardplace_consent() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let p = std.path.join(config_dir(), "cardplace.consent")
+    (std.sys.Fs.read_text(p) ?? "").trim() == "accepted"
+}
+
+pub fn save_cardplace_consent(accepted: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    let p = std.path.join(dir, "cardplace.consent")
+    if !accepted {
+        let _ = (try std.sys.Fs.remove(p)).is_ok()
+        let _ = save_price_source(.Scryfall)
+        return true
+    }
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    (try std.sys.write_text(p, "accepted")).is_ok()
+}
+
+pub fn load_price_source() -> PriceSource needs { std.sys.Env, std.sys.Fs } {
+    if !load_cardplace_consent() {
+        return .Scryfall
+    }
+    let p = std.path.join(config_dir(), "price-source.txt")
+    if (std.sys.Fs.read_text(p) ?? "").trim() == "cardplace" {
+        .Cardplace
+    } else {
+        .Scryfall
+    }
+}
+
+pub fn save_price_source(source: PriceSource) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let p = std.path.join(dir, "price-source.txt")
+    let val = match source {
+        .Scryfall => "scryfall"
+        .Cardplace => "cardplace"
+    }
+    (try std.sys.write_text(p, val)).is_ok()
+}
+
+pub fn load_app_lang() -> AppLang needs { std.sys.Env, std.sys.Fs } {
+    let p = std.path.join(config_dir(), "lang.txt")
+    if (std.sys.Fs.read_text(p) ?? "").trim() == "ru" {
+        .Ru
+    } else {
+        .En
+    }
+}
+
+pub fn save_app_lang(lang: AppLang) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    let p = std.path.join(dir, "lang.txt")
+    let val = match lang {
+        .En => "en"
+        .Ru => "ru"
+    }
+    (try std.sys.write_text(p, val)).is_ok()
+}
+
+priv fn ends_with_ascii_ci(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    let off = s.len() - suffix.len()
+    for i in 0..suffix.len() {
+        let a = s.byte(off + i)
+        let b = suffix.byte(i)
+        let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+        let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if al != bl { return false }
+    }
+    true
+}
+
+pub fn is_image_file(path: str) -> bool {
+    ends_with_ascii_ci(path, ".jpg")
+        || ends_with_ascii_ci(path, ".jpeg")
+        || ends_with_ascii_ci(path, ".png")
+        || ends_with_ascii_ci(path, ".webp")
+}
+
+pub fn mime_for_path(path: str) -> str {
+    if ends_with_ascii_ci(path, ".png") { "image/png" }
+    else if ends_with_ascii_ci(path, ".webp") { "image/webp" }
+    else { "image/jpeg" }
+}
+
+pub fn leaf_filename(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let parts = normalized.split("/")
+    if parts.is_empty() { return path.clone() }
+    parts[parts.len() - 1u64].clone()
+}
+
+/// Recursively collects supported image files from a folder (up to depth 3).
+pub fn collect_images_in_dir(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 3u64 { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        let full = std.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            collect_images_in_dir(full, depth + 1u64, mut out)
+        } else if is_image_file(entry.name) {
+            out.push(move full)
+        }
+    }
+}
+
+priv fn remove_temp_quiet(path: str) needs { std.sys.Fs } {
+    let _ok = (try std.sys.Fs.remove(path)).is_ok()
+}
+
+/// Downscales huge phone photos (> 1.8 MB) to max 1600px JPEG via Windows System.Drawing
+/// so API uploads stay fast and reliable.
+priv fn downscale_to_temp_jpeg(src_path: str, dst_path: str) -> bool needs { std.sys.Process } {
+    let ps = "param($$src, $$dst); Add-Type -AssemblyName System.Drawing; $$img = [System.Drawing.Image]::FromFile($$src); try { $$max = 1600; $$w = $$img.Width; $$h = $$img.Height; if ($$w -gt $$max -or $$h -gt $$max) { $$s = [Math]::Min($$max / [double]$$w, $$max / [double]$$h); $$nw = [int][Math]::Round($$w * $$s); $$nh = [int][Math]::Round($$h * $$s); } else { $$nw = $$w; $$nh = $$h; }; $$bmp = New-Object System.Drawing.Bitmap($$nw, $$nh); $$g = [System.Drawing.Graphics]::FromImage($$bmp); $$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $$g.DrawImage($$img, 0, 0, $$nw, $$nh); $$g.Dispose(); $$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $$_.MimeType -eq 'image/jpeg' } | Select-Object -First 1; $$ep = New-Object System.Drawing.Imaging.EncoderParameters(1); $$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 82L); $$bmp.Save($$dst, $$enc, $$ep); $$bmp.Dispose(); } finally { $$img.Dispose(); }"
+    let cmd = std.sys.Command {
+        program: "powershell",
+        args: ["-NoProfile", "-Command", ps, src_path.clone(), dst_path.clone()],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 20_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let res = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.sys.Nonzero { .. } => return false,
+    }
+    let _ = res
+    true
+}
+
+priv fn encode_image_data_url(path: str, tmp_dir: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let raw_bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return .Err("Не удалось прочитать файл изображения"),
+    }
+    if raw_bytes.is_empty() {
+        return .Err("Файл изображения пуст")
+    }
+
+    let mime = mime_for_path(path)
+    let use_bytes = raw_bytes
+
+    if use_bytes.len() > MAX_RAW_IMAGE_BYTES {
+        let ts = std.sys.Clock.wall().ns
+        let tmp_jpg = std.path.join(tmp_dir, "mtg_resized_$ts.jpg")
+        defer remove_temp_quiet(tmp_jpg)
+        if downscale_to_temp_jpeg(path, tmp_jpg) {
+            let resized = try { std.sys.Fs.read(tmp_jpg)? } catch { std.sys.IoError { .. } => [] }
+            if !resized.is_empty() {
+                use_bytes = move resized
+                mime = "image/jpeg"
+            }
+        }
+    }
+
+    let b64 = std.enc.base64_str(use_bytes.view_of(), .Standard)
+    .Ok("data:$mime;base64,$b64")
+}
+
+pub fn system_curl_bin() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    std.path.join(root, "System32\\curl.exe")
+}
+
+pub fn system_temp_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("TEMP") ?? "."
+}
+
+/// Parses OpenAI chat-completions JSON response into recognized MTG cards.
+pub fn parse_vision_completion(raw_http_body: str) -> Result<Vec<RecognizedCard>, str> {
+    let content = try {
+        std.json.Cursor.new(raw_http_body)
+            .field("choices")?
+            .index(0u64)?
+            .field("message")?
+            .field("content")?
+            .as_str()?
+            .trim()
+    } catch {
+        std.json.Bad { .. } => return .Err("Некорректный формат ответа OpenCode Go"),
+    }
+
+    let json_obj = extract_json_object(content)
+    let parsed: VisionCardsResponse = try { std.json.decode(json_obj)? } catch {
+        std.json.Bad { .. } => return .Err("Модель вернула не-JSON ответ: ${content[..std.num.min(content.len(), 120u64)]}"),
+    }
+
+    let out: Vec<RecognizedCard> = []
+    for c in parsed.cards {
+        let nm = c.name.trim()
+        let ru = c.name_ru.trim()
+        if nm.is_empty() && ru.is_empty() { continue }
+        let qty = if c.qty == 0u64 { 1u64 } else { c.qty }
+        out.push(RecognizedCard {
+            name: if !nm.is_empty() { nm } else { ru.clone() },
+            name_ru: ru,
+            set_code: c.set_code.trim(),
+            foil: c.foil,
+            qty,
+        })
+    }
+    .Ok(move out)
+}
+
+priv fn extract_api_error_message(resp_body: str) -> Option<str> {
+    try {
+        Option<str>.Some(
+            std.json.Cursor.new(resp_body).field("error")?.field("message")?.as_str()?
+        )
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Calls OpenCode Go vision API with one photo.
+/// The API key is passed ONLY over curl stdin (`--config -`), never in argv or temp files.
+pub fn recognize_cards_from_photo(
+    photo_path: str,
+    cfg: VisionConfig,
+) -> Result<Vec<RecognizedCard>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let clean_key = cfg.api_key.trim()
+    if !validate_api_key(clean_key) {
+        return .Err("Неверный или пустой ключ OpenCode Go")
+    }
+
+    let data_url = match encode_image_data_url(photo_path, cfg.tmp_dir) {
+        .Ok(u) => u
+        .Err(e) => return .Err(e)
+    }
+
+    let model_j = std.json.encode(cfg.model)
+    let sys_j = std.json.encode(VISION_SYSTEM_PROMPT)
+    let user_txt_j = std.json.encode("Identify all Magic: The Gathering cards visible in this image. Return ONLY the JSON object.")
+    let url_j = std.json.encode(data_url)
+
+    let body = "{\"model\":$model_j,\"stream\":false,\"max_tokens\":1600,\"messages\":[{\"role\":\"system\",\"content\":$sys_j},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$user_txt_j},{\"type\":\"image_url\",\"image_url\":{\"url\":$url_j}}]}]}"
+
+    let ts = std.sys.Clock.wall().ns
+    let body_path = std.path.join(cfg.tmp_dir, "mtg_vision_req_$ts.json")
+    if (try std.sys.write_text(body_path, body)).is_err() {
+        return .Err("Не удалось подготовить временный запрос")
+    }
+    defer remove_temp_quiet(body_path)
+
+    let cmd = std.sys.Command {
+        program: cfg.curl_bin.clone(),
+        args: [
+            "-q", "--silent", "--show-error", "--globoff",
+            "--proto", "=https",
+            "--max-time", "55",
+            "--connect-timeout", "10",
+            "--write-out", "\n%{http_code}",
+            "--data-binary", "@$body_path",
+            "--config", "-",
+            "--url", OPENCODE_GO_URL,
+        ],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 60_000_000_000u64,
+        raw_win_args: .None,
+    }
+
+    let opts = std.sys.SpawnOptions.piped()
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+        std.sys.IoError { .. } => return .Err("Не удалось запустить curl.exe"),
+    }
+
+    let curl_cfg = "user-agent = \"MTGPriceScraper/0.3.0\"\nheader = \"Authorization: Bearer $clean_key\"\nheader = \"Content-Type: application/json\"\nheader = \"x-opencode-session: mtg-vision-$ts\"\n"
+    let cfg_bytes = std.bytes.of_str(curl_cfg)
+    let wrote = try child.write_all(cfg_bytes.view_of())
+    child.close_stdin()
+    if wrote.is_err() {
+        child.abort()
+        return .Err("Ошибка передачи заголовков в curl")
+    }
+
+    let out = try { child.close()? } catch {
+        std.sys.IoError { .. } => return .Err("Ошибка ожидания ответа от OpenCode Go"),
+    }
+
+    let raw = out.stdout
+    if raw.len() < 4u64 {
+        let err_tail = out.stderr.trim()
+        return .Err(if err_tail.is_empty() { "Пустой ответ от OpenCode Go" } else { "Ошибка сети: $err_tail" })
+    }
+
+    let split_pos = raw.len() - 4u64
+    let code_str = raw[split_pos + 1u64..].trim()
+    let resp_body = raw[..split_pos].clone()
+
+    if code_str == "401" || code_str == "403" {
+        return .Err("OpenCode Go отклонил ключ (HTTP $code_str) — проверьте API-ключ")
+    }
+    if code_str == "429" {
+        return .Err("Превышен лимит запросов OpenCode Go (HTTP 429)")
+    }
+    if code_str != "200" {
+        if extract_api_error_message(resp_body) is .Some(err_msg) && !err_msg.is_empty() {
+            return .Err("OpenCode Go HTTP $code_str: $err_msg")
+        }
+        return .Err("OpenCode Go вернул HTTP $code_str")
+    }
+
+    parse_vision_completion(resp_body)
+}
+
+/// Converts a RecognizedCard into a QueueItem with clean metadata note (set/foil/photo).
+pub fn recognized_to_queue_item(card: RecognizedCard, photo_name: str) -> QueueItem {
+    let note_parts: Vec<str> = []
+    if !card.set_code.is_empty() { note_parts.push(card.set_code.clone()) }
+    if card.foil { note_parts.push("Foil") }
+    if !photo_name.is_empty() { note_parts.push(photo_name.clone()) }
+    let note = std.text.join(note_parts, " · ")
+    QueueItem {
+        name: card.name.clone(),
+        qty: if card.qty == 0u64 { 1u64 } else { card.qty },
+        note,
+    }
+}
+
+test "is_image_file matches supported extensions case-insensitively" {
+    assert is_image_file("card.jpg")
+    assert is_image_file("CARD.JPEG")
+    assert is_image_file("binder.PnG")
+    assert is_image_file("lotus.webp")
+    assert !is_image_file("notes.txt")
+    assert !is_image_file("deck.md")
+}
+
+test "parse_vision_completion decodes fenced JSON response" {
+    let sample = "{\"choices\":[{\"message\":{\"content\":\"```json\\n{\\\"cards\\\":[{\\\"name\\\":\\\"Lightning Bolt\\\",\\\"name_ru\\\":\\\"Удар Молнии\\\",\\\"set_code\\\":\\\"M11\\\",\\\"foil\\\":false,\\\"qty\\\":2},{\\\"name\\\":\\\"Sol Ring\\\",\\\"foil\\\":true,\\\"qty\\\":1}]}\\n```\"}}]}"
+    let cards = match parse_vision_completion(sample) {
+        .Ok(v) => v
+        .Err(_) => []
+    }
+    assert cards.len() == 2u64
+    assert cards[0].name == "Lightning Bolt"
+    assert cards[0].qty == 2u64
+    assert cards[1].name == "Sol Ring"
+    assert cards[1].foil
+}
+
+test "validate_api_key rejects empty or whitespace keys" {
+    assert !validate_api_key("")
+    assert !validate_api_key("short")
+    assert !validate_api_key("has space inside key 12345")
+    assert validate_api_key("oc_go_test_key_1234567890")
+}

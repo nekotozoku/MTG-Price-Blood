@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 28" width="1200" height="28" role="img" aria-hidden="true">
+  <g shape-rendering="crispEdges">
+    <rect width="1200" height="28" fill="#000000"/>
+    <!-- Arterial pixel line -->
+    <rect x="0" y="4" width="1200" height="4" fill="#3D0006"/>
+    <rect x="-160" y="4" width="160" height="4" fill="#FF1428">
+      <animate attributeName="x" from="-160" to="1220" dur="3.0s" repeatCount="indefinite"/>
+    </rect>
+    <!-- Pixel drips -->
+    <g fill="#D90416">
+      <rect x="80" y="8" width="4" height="8"/><rect x="210" y="8" width="4" height="12"/>
+      <rect x="370" y="8" width="4" height="8"/><rect x="540" y="8" width="4" height="14"/>
+      <rect x="720" y="8" width="4" height="10"/><rect x="910" y="8" width="4" height="12"/>
+      <rect x="1080" y="8" width="4" height="8"/>
+    </g>
+    <!-- Animated falling drops -->
+    <rect x="210" y="18" width="4" height="4" fill="#FF1428">
+      <animate attributeName="y" values="18;26" dur="1.6s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;0" dur="1.6s" repeatCount="indefinite"/>
+    </rect>
+    <rect x="540" y="20" width="4" height="4" fill="#FF1428">
+      <animate attributeName="y" values="20;26" dur="1.4s" begin="0.5s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;0" dur="1.4s" begin="0.5s" repeatCount="indefinite"/>
+    </rect>
+    <rect x="910" y="18" width="4" height="4" fill="#FF1428">
+      <animate attributeName="y" values="18;26" dur="1.8s" begin="0.9s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;0" dur="1.8s" begin="0.9s" repeatCount="indefinite"/>
+    </rect>
+  </g>
+</svg>

@@ -1,0 +1,2131 @@
+namespace mtg_scraper
+
+priv const WIN_W: f32 = 1240.0
+priv const WIN_H: f32 = 820.0
+priv const MIN_W: f32 = 920.0
+priv const MIN_H: f32 = 620.0
+
+@derive(Copy, Eq)
+priv enum SortMode {
+    Order
+    MinDesc
+    AvgDesc
+    MaxDesc
+}
+
+@derive(Copy, Eq)
+priv enum BtnTone {
+    Primary
+    Secondary
+    Ghost
+    Danger
+}
+
+@derive(Copy, Eq)
+priv enum ActivePage {
+    Scanner
+    Settings
+}
+
+priv enum Msg {
+    FieldEdit { change: ui.FieldChange }
+    AddInput
+    PasteClipboard
+    ImportFile
+    PickPhotos
+    PickPhotoFolder
+    LoadSample
+    ClearQueue
+    RemoveCard { idx: u64 }
+    StartScan
+    StopScan
+    PollWorker
+    OpenScanner
+    OpenSettings
+    SetLang { lang: AppLang }
+    SelectScryfall
+    RequestCardplace
+    ConfirmCardplaceConsent
+    CancelCardplaceConsent
+    RevokeCardplaceConsent
+    PasteGoKey
+    ClearGoKey
+    CycleVisionModel
+    ToggleAutoScan
+    SetSort { mode: SortMode }
+    OpenLink { url: str }
+    OpenReport
+    OpenResultsDir
+    CheckUpdates
+    InstallUpdate
+}
+
+priv struct GuiState {
+    input: ui.TextField = ui.TextField {}
+    queue: Vec<QueueItem> = []
+    results: Vec<ScanResult> = []
+    status: str = ""
+    is_busy: bool = false
+    busy_label: str = ""
+    progress_done: u64 = 0u64
+    progress_total: u64 = 0u64
+    lang: AppLang = .En
+    page: ActivePage = .Scanner
+    browser_label: str = ""
+    price_source: PriceSource = .Scryfall
+    cardplace_consent: bool = false
+    show_cardplace_consent: bool = false
+    has_go_key: bool = false
+    vision_model: str = "deepseek-v4.1-flash"
+    auto_scan_after_vision: bool = true
+    sort_mode: SortMode = .Order
+    last_report_file: Option<str> = .None
+    last_report_path: Option<str> = .None
+    pending_job: Option<WorkerJob> = .None
+    want_stop: bool = false
+    want_exit: bool = false
+    checking_update: bool = false
+    downloading_update: bool = false
+    update_info: Option<UpdateInfo> = .None
+    update_status: str = ""
+}
+
+// ─── Localization Helper ──────────────────────────────────────────────
+
+priv fn tr(lang: AppLang, en: str, ru: str) -> str {
+    match lang {
+        .En => en.clone()
+        .Ru => ru.clone()
+    }
+}
+
+// ─── Pure Black & Blood-Red Palette Helpers ───────────────────────────
+
+priv fn col_black() -> ui.Color { ui.Color.from_rgb(0x000000u32, 1.0) }
+priv fn col_panel() -> ui.Color { ui.Color.from_rgb(0x070001u32, 1.0) }
+priv fn col_elev() -> ui.Color { ui.Color.from_rgb(0x130103u32, 1.0) }
+priv fn col_border_dark() -> ui.Color { ui.Color.from_rgb(0x520008u32, 1.0) }
+priv fn col_border_red() -> ui.Color { ui.Color.from_rgb(0xc40014u32, 1.0) }
+priv fn col_blood() -> ui.Color { ui.Color.from_rgb(0xd90416u32, 1.0) }
+priv fn col_blood_bright() -> ui.Color { ui.Color.from_rgb(0xff1428u32, 1.0) }
+priv fn col_blood_deep() -> ui.Color { ui.Color.from_rgb(0x7a000bu32, 1.0) }
+priv fn col_white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+priv fn col_sub() -> ui.Color { ui.Color.from_rgb(0xd4d4d4u32, 1.0) }
+priv fn col_dim() -> ui.Color { ui.Color.from_rgb(0x949494u32, 1.0) }
+
+// ─── GPU-Animated Blood-Pixel Canvases ────────────────────────────────
+
+priv fn pixel_hash(n: u64) -> u64 {
+    let x = (n + 1u64) * 2654435761u64
+    (x ^ (x >> 13u64)) & 0xffffu64
+}
+
+priv fn draw_px(mut c: ui.canvas.Ctx, x: f32, y: f32, px: f32, ink: ui.Color, drift: ui.canvas.Drift) {
+    let p0 = ui.canvas.Pt.new(x, y + px * 0.5)
+    let p1 = ui.canvas.Pt.new(x + px, y + px * 0.5)
+    c.line(p0, p1, ui.canvas.StrokeStyle {
+        width: px
+        ink
+        caps: 0u32
+        drift
+    })
+}
+
+/// Full-width animated blood-red pixel curtain across the top edge.
+priv fn paint_blood_drip_curtain(mut c: ui.canvas.Ctx, _t: ui.Time) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 16.0 || h <= 4.0 { return }
+
+    let vivid = col_blood_bright()
+    let red = col_blood()
+    let deep = col_blood_deep()
+    let dark = ui.Color.from_rgb(0x450006u32, 1.0)
+
+    c.line(
+        ui.canvas.Pt.new(0.0, 2.0),
+        ui.canvas.Pt.new(w, 2.0),
+        ui.canvas.StrokeStyle { width: 4.0, ink: red, caps: 0u32 },
+    )
+    c.line(
+        ui.canvas.Pt.new(0.0, 2.0),
+        ui.canvas.Pt.new(w, 2.0),
+        ui.canvas.StrokeStyle {
+            width: 4.0
+            ink: vivid
+            s0: 0.0
+            s1: 0.14
+            tail_feather_px: 26.0
+            dash_period: 6.0
+            dash_duty: 0.72
+            caps: ui.CAP_DASH
+            drift: ui.canvas.Drift.Slide { period_ns: 3_400_000_000u64 }
+        },
+    )
+
+    let cols: u64 = 52u64
+    let step = w / cols.to_f32()
+    for i in 0..cols {
+        let h1 = pixel_hash(i * 7u64 + 3u64)
+        let h2 = pixel_hash(i * 19u64 + 11u64)
+        let x = i.to_f32() * step + step * 0.5
+        let root_len = 4.0 + (h1 % 10u64).to_f32()
+        let root_ink = if (h1 % 3u64) == 0u64 { red } else if (h1 % 3u64) == 1u64 { deep } else { dark }
+
+        c.line(
+            ui.canvas.Pt.new(x, 3.0),
+            ui.canvas.Pt.new(x, 3.0 + root_len),
+            ui.canvas.StrokeStyle {
+                width: 4.0
+                ink: root_ink
+                dash_period: 5.0
+                dash_duty: 0.80
+                caps: ui.CAP_DASH
+                drift: if (h2 % 4u64) == 0u64 {
+                    ui.canvas.Drift.Breathe { period_ns: (1_800_000_000u64 + (h2 % 1800u64) * 1_000_000u64), low: 0.35 }
+                } else {
+                    ui.canvas.Drift.Still
+                }
+            },
+        )
+
+        if (h1 % 2u64) == 0u64 || (i % 3u64) == 0u64 {
+            let period_ms = 1_600u64 + (h2 % 3_000u64)
+            let drop_ink = if (h2 % 3u64) == 0u64 { vivid } else { red }
+            c.line(
+                ui.canvas.Pt.new(x, 4.0),
+                ui.canvas.Pt.new(x, h - 1.0),
+                ui.canvas.StrokeStyle {
+                    width: 4.0
+                    ink: drop_ink
+                    s0: 0.0
+                    s1: 0.34
+                    tail_feather_px: 10.0
+                    dash_period: 5.0
+                    dash_duty: 0.72
+                    caps: ui.CAP_DASH
+                    drift: ui.canvas.Drift.Slide { period_ns: period_ms * 1_000_000u64 }
+                },
+            )
+        }
+    }
+}
+
+/// Clean geometric 36x36 pixel-art Crimson Diamond / Mana Crest emblem (no dripping blood).
+priv fn paint_blood_emblem(mut c: ui.canvas.Ctx, _t: ui.Time) {
+    let px: f32 = 4.0
+    let red = col_blood()
+    let bright = col_blood_bright()
+    let deep = col_blood_deep()
+    let white = col_white()
+    let pulse = ui.canvas.Drift.Breathe { period_ns: 2_400_000_000u64, low: 0.55 }
+    let still = ui.canvas.Drift.Still
+
+    // Symmetrical 9x9 pixel-art crimson crystal crest (no drip)
+    draw_px(mut c, 4.0 * px, 0.0 * px, px, bright, pulse)
+
+    draw_px(mut c, 3.0 * px, 1.0 * px, px, bright, still)
+    draw_px(mut c, 4.0 * px, 1.0 * px, px, red, still)
+    draw_px(mut c, 5.0 * px, 1.0 * px, px, deep, still)
+
+    draw_px(mut c, 2.0 * px, 2.0 * px, px, bright, still)
+    draw_px(mut c, 3.0 * px, 2.0 * px, px, white, pulse)
+    draw_px(mut c, 4.0 * px, 2.0 * px, px, bright, still)
+    draw_px(mut c, 5.0 * px, 2.0 * px, px, red, still)
+    draw_px(mut c, 6.0 * px, 2.0 * px, px, deep, still)
+
+    draw_px(mut c, 1.0 * px, 3.0 * px, px, red, still)
+    draw_px(mut c, 2.0 * px, 3.0 * px, px, white, still)
+    draw_px(mut c, 3.0 * px, 3.0 * px, px, bright, still)
+    draw_px(mut c, 4.0 * px, 3.0 * px, px, red, still)
+    draw_px(mut c, 5.0 * px, 3.0 * px, px, red, still)
+    draw_px(mut c, 6.0 * px, 3.0 * px, px, deep, still)
+    draw_px(mut c, 7.0 * px, 3.0 * px, px, deep, still)
+
+    draw_px(mut c, 0.0 * px, 4.0 * px, px, red, still)
+    draw_px(mut c, 1.0 * px, 4.0 * px, px, bright, still)
+    draw_px(mut c, 2.0 * px, 4.0 * px, px, bright, still)
+    draw_px(mut c, 3.0 * px, 4.0 * px, px, red, still)
+    draw_px(mut c, 4.0 * px, 4.0 * px, px, red, still)
+    draw_px(mut c, 5.0 * px, 4.0 * px, px, deep, still)
+    draw_px(mut c, 6.0 * px, 4.0 * px, px, deep, still)
+    draw_px(mut c, 7.0 * px, 4.0 * px, px, deep, still)
+    draw_px(mut c, 8.0 * px, 4.0 * px, px, deep, still)
+
+    draw_px(mut c, 1.0 * px, 5.0 * px, px, red, still)
+    draw_px(mut c, 2.0 * px, 5.0 * px, px, red, still)
+    draw_px(mut c, 3.0 * px, 5.0 * px, px, red, still)
+    draw_px(mut c, 4.0 * px, 5.0 * px, px, deep, still)
+    draw_px(mut c, 5.0 * px, 5.0 * px, px, deep, still)
+    draw_px(mut c, 6.0 * px, 5.0 * px, px, deep, still)
+    draw_px(mut c, 7.0 * px, 5.0 * px, px, deep, still)
+
+    draw_px(mut c, 2.0 * px, 6.0 * px, px, red, still)
+    draw_px(mut c, 3.0 * px, 6.0 * px, px, deep, still)
+    draw_px(mut c, 4.0 * px, 6.0 * px, px, deep, still)
+    draw_px(mut c, 5.0 * px, 6.0 * px, px, deep, still)
+    draw_px(mut c, 6.0 * px, 6.0 * px, px, deep, still)
+
+    draw_px(mut c, 3.0 * px, 7.0 * px, px, deep, still)
+    draw_px(mut c, 4.0 * px, 7.0 * px, px, deep, still)
+    draw_px(mut c, 5.0 * px, 7.0 * px, px, deep, still)
+
+    draw_px(mut c, 4.0 * px, 8.0 * px, px, deep, still)
+}
+
+/// Animated pixel-art MTG card frame + crimson pixel rain for the empty state (no dripping blood).
+priv fn paint_blood_empty_matrix(mut c: ui.canvas.Ctx, _t: ui.Time) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let red = col_blood()
+    let bright = col_blood_bright()
+    let deep = col_blood_deep()
+    let dark = ui.Color.from_rgb(0x3a0005u32, 1.0)
+    let white = col_white()
+
+    let cols: u64 = 18u64
+    let step = w / cols.to_f32()
+    for i in 0..cols {
+        let h1 = pixel_hash(i * 13u64 + 5u64)
+        let h2 = pixel_hash(i * 29u64 + 7u64)
+        let x = i.to_f32() * step + step * 0.5
+        let period_ms = 1_800u64 + (h1 % 2_800u64)
+        let ink = if (h2 % 3u64) == 0u64 { red } else if (h2 % 3u64) == 1u64 { deep } else { dark }
+        c.line(
+            ui.canvas.Pt.new(x, 0.0),
+            ui.canvas.Pt.new(x, h),
+            ui.canvas.StrokeStyle {
+                width: 4.0
+                ink
+                s0: 0.0
+                s1: 0.28
+                tail_feather_px: 16.0
+                dash_period: 6.0
+                dash_duty: 0.66
+                caps: ui.CAP_DASH
+                drift: ui.canvas.Drift.Slide { period_ns: period_ms * 1_000_000u64 }
+            },
+        )
+    }
+
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let cw: f32 = 76.0
+    let ch: f32 = 104.0
+    let x0 = cx - cw * 0.5
+    let y0 = cy - ch * 0.5
+    let x1 = x0 + cw
+    let y1 = y0 + ch
+
+    let frame_st = ui.canvas.StrokeStyle {
+        width: 3.0
+        ink: red
+        dash_period: 6.0
+        dash_duty: 0.78
+        caps: ui.CAP_DASH
+        drift: ui.canvas.Drift.Breathe { period_ns: 2_600_000_000u64, low: 0.55 }
+    }
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), frame_st)
+    c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), frame_st)
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), frame_st)
+    c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), frame_st)
+
+    // Clean pixel-art diamond crest inside the card
+    let px: f32 = 5.0
+    let bx = cx - 2.5 * px
+    let by = cy - 2.5 * px
+    let pulse = ui.canvas.Drift.Breathe { period_ns: 1_900_000_000u64, low: 0.55 }
+    let still = ui.canvas.Drift.Still
+
+    draw_px(mut c, bx + 2.0 * px, by + 0.0 * px, px, bright, pulse)
+    draw_px(mut c, bx + 1.0 * px, by + 1.0 * px, px, white, pulse)
+    draw_px(mut c, bx + 2.0 * px, by + 1.0 * px, px, bright, still)
+    draw_px(mut c, bx + 3.0 * px, by + 1.0 * px, px, red, still)
+
+    draw_px(mut c, bx + 0.0 * px, by + 2.0 * px, px, red, still)
+    draw_px(mut c, bx + 1.0 * px, by + 2.0 * px, px, bright, still)
+    draw_px(mut c, bx + 2.0 * px, by + 2.0 * px, px, red, still)
+    draw_px(mut c, bx + 3.0 * px, by + 2.0 * px, px, deep, still)
+    draw_px(mut c, bx + 4.0 * px, by + 2.0 * px, px, deep, still)
+
+    draw_px(mut c, bx + 1.0 * px, by + 3.0 * px, px, red, still)
+    draw_px(mut c, bx + 2.0 * px, by + 3.0 * px, px, deep, still)
+    draw_px(mut c, bx + 3.0 * px, by + 3.0 * px, px, deep, still)
+    draw_px(mut c, bx + 2.0 * px, by + 4.0 * px, px, deep, still)
+}
+
+/// Animated horizontal crimson pixel scan bar (shown while busy).
+priv fn paint_blood_scan_bar(mut c: ui.canvas.Ctx, _t: ui.Time) {
+    let w = c.bounds.w
+    let y = c.bounds.h * 0.5
+    c.line(
+        ui.canvas.Pt.new(0.0, y),
+        ui.canvas.Pt.new(w, y),
+        ui.canvas.StrokeStyle {
+            width: 4.0
+            ink: ui.Color.from_rgb(0x300004u32, 1.0)
+            dash_period: 6.0
+            dash_duty: 0.65
+            caps: ui.CAP_DASH
+        },
+    )
+    c.line(
+        ui.canvas.Pt.new(0.0, y),
+        ui.canvas.Pt.new(w, y),
+        ui.canvas.StrokeStyle {
+            width: 4.0
+            ink: col_blood_bright()
+            s0: 0.0
+            s1: 0.30
+            tail_feather_px: 20.0
+            dash_period: 6.0
+            dash_duty: 0.75
+            caps: ui.CAP_DASH
+            drift: ui.canvas.Drift.Slide { period_ns: 1_200_000_000u64 }
+        },
+    )
+}
+
+// ─── Custom Black & Blood-Red Controls ────────────────────────────────
+
+priv fn blood_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tone: BtnTone,
+    h_pt: f32,
+    font_pt: f32,
+    fill: bool,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let (bg, hov, prs, fg, bdr) = match tone {
+        .Primary => (
+            ui.Color.from_rgb(0xc80014u32, 1.0),
+            ui.Color.from_rgb(0xf00018u32, 1.0),
+            ui.Color.from_rgb(0x8c000eu32, 1.0),
+            col_white(),
+            ui.Color.from_rgb(0xff2b3fu32, 1.0),
+        )
+        .Secondary => (
+            ui.Color.from_rgb(0x0c0002u32, 1.0),
+            ui.Color.from_rgb(0x280005u32, 1.0),
+            ui.Color.from_rgb(0x3f0008u32, 1.0),
+            col_white(),
+            ui.Color.from_rgb(0x80000cu32, 1.0),
+        )
+        .Ghost => (
+            col_black(),
+            ui.Color.from_rgb(0x1f0004u32, 1.0),
+            ui.Color.from_rgb(0x330006u32, 1.0),
+            col_sub(),
+            ui.Color.from_rgb(0x330006u32, 1.0),
+        )
+        .Danger => (
+            ui.Color.from_rgb(0x280004u32, 1.0),
+            ui.Color.from_rgb(0x4a0008u32, 1.0),
+            ui.Color.from_rgb(0x66000bu32, 1.0),
+            col_white(),
+            col_blood_bright(),
+        )
+    }
+
+    let w_sz: ui.Sizing = if fill { .Fill } else { .Hug }
+    let font = ui.Font.aligned(font_pt, ui.FACE_SEMIBOLD, .Center)
+
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(bg)
+            border_w: 1.0
+            border: .Some(bdr)
+            radius: 4.0
+            pad: ui.Insets.xy(10.0, 4.0)
+            opacity: 0.35
+        })
+        v.row(key, ui.Box { style: st, w: w_sz, h: .Fixed { pt: h_pt }, align: .Center }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            let lst = v.style(ui.Style { font, color: .Some(fg) })
+            v.text_box("lbl", label, w_sz, .Hug, lst)
+        }
+        return
+    }
+
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font
+        bg: .Some(bg)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        color: .Some(fg)
+        border_w: 1.0
+        border: .Some(bdr)
+        radius: 4.0
+        pad: ui.Insets.xy(10.0, 4.0)
+        focus_for: id
+    })
+    v.button_box(key, label, w_sz, .Fixed { pt: h_pt }, st, move msg)
+}
+
+priv fn blood_badge(mut v: ui.View<Msg>, key: str, label: str, fg: ui.Color, bdr: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x160003u32, 1.0))
+        border_w: 1.0
+        border: .Some(bdr)
+        radius: 3.0
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }) { mut v =>
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_MONO)
+            color: .Some(fg)
+        })
+        v.text("t", label, tst)
+    }
+}
+
+priv fn draw_stat_tile(mut v: ui.View<Msg>, key: str, value: str, label: str, accent: ui.Color) {
+    let tile_st = v.style(ui.Style {
+        bg: .Some(col_black())
+        radius: 4.0
+        pad: ui.Insets.xy(8.0, 7.0)
+        border_w: 1.0
+        border: .Some(col_border_dark())
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, style: tile_st }) { mut v =>
+        let val_st = v.style(ui.Style {
+            font: ui.Font.aligned(15.5, ui.FACE_SEMIBOLD, .Center)
+            color: .Some(accent)
+        })
+        let lbl_st = v.style(ui.Style {
+            font: ui.Font.aligned(10.5, ui.FACE_REGULAR, .Center)
+            color: .Some(col_sub())
+        })
+        v.text("val", value, val_st)
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+// ─── Queue & System Helpers ───────────────────────────────────────────
+
+priv fn add_queue_item_merged(mut queue: Vec<QueueItem>, item: QueueItem) -> bool {
+    let trimmed = item.name.trim()
+    if trimmed.is_empty() { return false }
+    let qty = if item.qty == 0u64 { 1u64 } else { item.qty }
+    for i in 0..queue.len() {
+        if queue[i].name == trimmed {
+            queue[i].qty += qty
+            if queue[i].note.is_empty() && !item.note.is_empty() {
+                queue[i].note = item.note.clone()
+            }
+            return false
+        }
+    }
+    queue.push(QueueItem {
+        name: trimmed,
+        qty,
+        note: item.note.clone(),
+    })
+    true
+}
+
+priv fn add_cards_unique(mut queue: Vec<QueueItem>, raw: str) -> u64 {
+    let parsed = split_card_input(raw)
+    let added: u64 = 0u64
+    for card in parsed {
+        if add_queue_item_merged(mut queue, QueueItem { name: card.clone(), qty: 1u64, note: "" }) {
+            added += 1u64
+        }
+    }
+    added
+}
+
+priv fn read_clipboard_text() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "powershell",
+        args: ["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw"],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 5_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    if out.stdout.trim().is_empty() { .None } else { .Some(out.stdout) }
+}
+
+priv fn open_external_url(url: str) -> bool needs { std.sys.Process } {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    let cmd = std.sys.Command {
+        program: "cmd",
+        args: ["/c", "start", "", url.clone()],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 5_000_000_000u64,
+        raw_win_args: .None,
+    }
+    try { let _ = std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+}
+
+priv fn open_in_explorer(path: str, select_file: bool) -> bool needs { std.sys.Process } {
+    let args: Vec<str> = if select_file {
+        ["/select,$path"]
+    } else {
+        [path.clone()]
+    }
+    let cmd = std.sys.Command {
+        program: "explorer.exe",
+        args: move args,
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 5_000_000_000u64,
+        raw_win_args: .None,
+    }
+    try { let _ = std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+}
+
+priv fn pick_text_file() -> Option<str> needs { std.sys.Process } {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Select MTG card list'; $$d.Filter = 'Text files (*.txt;*.md;*.csv)|*.txt;*.md;*.csv|All files (*.*)|*.*'; if ($$d.ShowDialog() -eq 'OK') { Write-Output $$d.FileName }"
+    let cmd = std.sys.Command {
+        program: "powershell",
+        args: ["-NoProfile", "-STA", "-Command", script],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 120_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    let picked = out.stdout.trim()
+    if picked.is_empty() { .None } else { .Some(picked) }
+}
+
+priv fn pick_photo_files() -> Vec<str> needs { std.sys.Process } {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Select MTG card photos'; $$d.Multiselect = $$true; $$d.Filter = 'Images (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp|All files (*.*)|*.*'; if ($$d.ShowDialog() -eq 'OK') { $$d.FileNames | ForEach-Object { Write-Output $$_ } }"
+    let cmd = std.sys.Command {
+        program: "powershell",
+        args: ["-NoProfile", "-STA", "-Command", script],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 120_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return [],
+        std.sys.Nonzero { .. } => return [],
+    }
+    let files: Vec<str> = []
+    for line in out.stdout.replace("\r\n", "\n").split("\n") {
+        let t = line.trim()
+        if !t.is_empty() && is_image_file(t) {
+            files.push(t)
+        }
+    }
+    files
+}
+
+priv fn pick_photo_folder() -> Option<str> needs { std.sys.Process } {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $$d = New-Object System.Windows.Forms.FolderBrowserDialog; $$d.Description = 'Select folder with MTG card photos'; if ($$d.ShowDialog() -eq 'OK') { Write-Output $$d.SelectedPath }"
+    let cmd = std.sys.Command {
+        program: "powershell",
+        args: ["-NoProfile", "-STA", "-Command", script],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 120_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    let picked = out.stdout.trim()
+    if picked.is_empty() { .None } else { .Some(picked) }
+}
+
+priv fn abs_path_from_cwd(rel: str) -> str needs { std.sys.Process } {
+    if rel.len() >= 2u64 && rel.byte(1u64) == 58u8 {
+        return rel.clone()
+    }
+    let cmd = std.sys.Command {
+        program: "cmd",
+        args: ["/c", "cd"],
+        cwd: "",
+        env: .None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 5_000_000_000u64,
+        raw_win_args: .None,
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return rel.clone(),
+        std.sys.Nonzero { .. } => return rel.clone(),
+    }
+    let cwd = out.stdout.trim()
+    if cwd.is_empty() { return rel.clone() }
+    let clean = if rel.starts_with("./") || rel.starts_with(".\\") { rel[2..].clone() } else { rel.clone() }
+    std.path.join(cwd, clean)
+}
+
+priv fn sorted_result_indices(results: Vec<ScanResult>, mode: SortMode) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..results.len() {
+        order.push(i)
+    }
+    if mode is .Order {
+        return order
+    }
+    let n = order.len()
+    let i: u64 = 0u64
+    while i < n {
+        let best = i
+        let j = i + 1u64
+        while j < n {
+            let ra = results[order[best]]
+            let rb = results[order[j]]
+            let pa: u64 = if ra.success && !ra.cards.is_empty() {
+                match mode {
+                    .MinDesc => ra.cards[0].minPrice
+                    .AvgDesc => ra.cards[0].avgPrice
+                    .MaxDesc => ra.cards[0].maxPrice
+                    .Order => 0u64
+                }
+            } else { 0u64 }
+            let pb: u64 = if rb.success && !rb.cards.is_empty() {
+                match mode {
+                    .MinDesc => rb.cards[0].minPrice
+                    .AvgDesc => rb.cards[0].avgPrice
+                    .MaxDesc => rb.cards[0].maxPrice
+                    .Order => 0u64
+                }
+            } else { 0u64 }
+            if pb > pa { best = j }
+            j += 1u64
+        }
+        if best != i {
+            order.swap(i, best)
+        }
+        i += 1u64
+    }
+    order
+}
+
+// ─── Dedicated Settings Page ──────────────────────────────────────────
+
+priv fn draw_settings_page(s: GuiState, mut v: ui.View<Msg>) {
+    let bg_black = col_black()
+    let bg_panel = col_panel()
+    let bg_elev = col_elev()
+    let bdr_dark = col_border_dark()
+    let bdr_red = col_border_red()
+    let blood = col_blood()
+    let blood_bright = col_blood_bright()
+    let white = col_white()
+    let sub = col_sub()
+    let dim = col_dim()
+    let l = s.lang
+
+    let page_st = v.style(ui.Style {
+        bg: .Some(bg_panel)
+        radius: 6.0
+        pad: ui.Insets.all(20.0)
+        border_w: 1.0
+        border: .Some(bdr_dark)
+    })
+    let sec_card_st = v.style(ui.Style {
+        bg: .Some(bg_black)
+        radius: 6.0
+        pad: ui.Insets.all(16.0)
+        border_w: 1.0
+        border: .Some(bdr_dark)
+    })
+    let active_card_st = v.style(ui.Style {
+        bg: .Some(bg_elev)
+        radius: 6.0
+        pad: ui.Insets.all(14.0)
+        border_w: 1.0
+        border: .Some(bdr_red)
+    })
+    let inactive_card_st = v.style(ui.Style {
+        bg: .Some(bg_panel)
+        radius: 6.0
+        pad: ui.Insets.all(14.0)
+        border_w: 1.0
+        border: .Some(bdr_dark)
+    })
+    let h1_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(white) })
+    let h2_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(white) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(sub) })
+    let dim_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(dim) })
+
+    v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: page_st }) { mut v =>
+        // Page Header
+        v.row("set_hdr", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            let sq = v.style(ui.Style { bg: .Some(blood_bright) })
+            v.rect("sq", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: sq })
+            v.text("st", tr(l, "SETTINGS", "НАСТРОЙКИ"), h1_st)
+            v.spacer("sp", .Fill, .Hug)
+            blood_btn(mut v, "back_btn", tr(l, "← Back to Scanner", "← Назад к сканеру"), .Secondary, 30.0, 12.0, false, false, Msg.OpenScanner)
+        }
+
+        // ── Section 1: Interface Language ─────────────────────────────
+        v.col("sec_lang", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: sec_card_st }) { mut v =>
+            v.row("lh", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let sq = v.style(ui.Style { bg: .Some(blood) })
+                v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: sq })
+                v.text("lt", tr(l, "INTERFACE LANGUAGE", "ЯЗЫК ИНТЕРФЕЙСА"), h2_st)
+                v.spacer("sp", .Fill, .Hug)
+                blood_badge(mut v, "lb", tr(l, "ENGLISH", "РУССКИЙ"), white, bdr_red)
+            }
+            v.text_box(
+                "ld",
+                tr(l, "Choose the display language for the application. Saved automatically in AppData.", "Выберите язык интерфейса приложения. Настройка сохраняется автоматически в AppData."),
+                .Fill, .Hug, sub_st,
+            )
+            v.row("lang_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                blood_btn(mut v, "lang_en", "English", if l is .En { .Primary } else { .Secondary }, 34.0, 12.5, false, false, Msg.SetLang { lang: .En })
+                blood_btn(mut v, "lang_ru", "Русский", if l is .Ru { .Primary } else { .Secondary }, 34.0, 12.5, false, false, Msg.SetLang { lang: .Ru })
+            }
+        }
+
+        // ── Section 2: Price Source ───────────────────────────────────
+        v.col("sec_src", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: sec_card_st }) { mut v =>
+            v.row("sh", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let sq = v.style(ui.Style { bg: .Some(blood) })
+                v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: sq })
+                v.text("st", tr(l, "PRICE SOURCE", "ИСТОЧНИК ЦЕН"), h2_st)
+                v.spacer("sp", .Fill, .Hug)
+                blood_badge(
+                    mut v,
+                    "sb",
+                    if s.price_source is .Cardplace { "CARDPLACE.NET · RUB" } else { "SCRYFALL API · USD" },
+                    white, bdr_red,
+                )
+            }
+
+            v.row("src_cards", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                // Option A: Scryfall API (Default)
+                let sf_st = if s.price_source is .Scryfall { active_card_st } else { inactive_card_st }
+                v.col("sf_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: sf_st }) { mut v =>
+                    v.row("sf_h", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("sft", "Scryfall API (USD)", h2_st)
+                        v.spacer("sp", .Fill, .Hug)
+                        blood_badge(mut v, "sfb", tr(l, "OFFICIAL · DEFAULT", "ОФИЦИАЛЬНЫЙ"), white, bdr_red)
+                    }
+                    v.text_box(
+                        "sfd",
+                        tr(l, "Official public REST API (api.scryfall.com). Fast USD pricing across all printings, supports English & Russian queries, zero store scraping.", "Официальный публичный API (api.scryfall.com). Быстрые цены в USD по всем изданиям, поддерживает английские и русские названия, без парсинга магазинов."),
+                        .Fill, .Hug, sub_st,
+                    )
+                    blood_btn(
+                        mut v,
+                        "use_sf",
+                        if s.price_source is .Scryfall { tr(l, "Active Source", "Активный источник") } else { tr(l, "Use Scryfall API", "Выбрать Scryfall API") },
+                        if s.price_source is .Scryfall { .Primary } else { .Secondary },
+                        32.0, 12.0, false, s.is_busy || (s.price_source is .Scryfall), Msg.SelectScryfall,
+                    )
+                }
+
+                // Option B: cardplace.net (Opt-in)
+                let cp_st = if s.price_source is .Cardplace { active_card_st } else { inactive_card_st }
+                v.col("cp_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: cp_st }) { mut v =>
+                    v.row("cp_h", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("cpt", "cardplace.net (RUB)", h2_st)
+                        v.spacer("sp", .Fill, .Hug)
+                        blood_badge(
+                            mut v,
+                            "cpb",
+                            if s.cardplace_consent { tr(l, "CONSENTED", "ПОДКЛЮЧЁН") } else { tr(l, "OPT-IN ONLY", "С СОГЛАСИЯ") },
+                            if s.cardplace_consent { white } else { blood_bright },
+                            if s.cardplace_consent { bdr_red } else { bdr_dark },
+                        )
+                    }
+                    v.text_box(
+                        "cpd",
+                        tr(l, "Unofficial client-side adapter via blood-browser (single thread with delays). Disabled by default; strictly for personal non-commercial collection valuation.", "Неофициальный адаптер через blood-browser (1 поток с паузами). Отключён по умолчанию; только для личной некоммерческой оценки коллекции."),
+                        .Fill, .Hug, sub_st,
+                    )
+                    v.row("cp_act", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        blood_btn(
+                            mut v,
+                            "use_cp",
+                            if s.price_source is .Cardplace {
+                                tr(l, "Active Source", "Активный источник")
+                            } else if s.cardplace_consent {
+                                tr(l, "Use cardplace.net", "Выбрать cardplace.net")
+                            } else {
+                                tr(l, "Enable cardplace.net...", "Подключить cardplace.net...")
+                            },
+                            if s.price_source is .Cardplace { .Primary } else { .Secondary },
+                            32.0, 12.0, false, s.is_busy || (s.price_source is .Cardplace), Msg.RequestCardplace,
+                        )
+                        if s.cardplace_consent {
+                            blood_btn(mut v, "rev_cp", tr(l, "Revoke Consent", "Отозвать согласие"), .Ghost, 32.0, 11.5, false, s.is_busy, Msg.RevokeCardplaceConsent)
+                        }
+                    }
+                }
+            }
+
+            // Consent Confirmation Box (shown only when requesting opt-in)
+            if s.show_cardplace_consent {
+                let consent_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x1f0003u32, 1.0))
+                    radius: 6.0
+                    pad: ui.Insets.all(14.0)
+                    border_w: 1.0
+                    border: .Some(blood_bright)
+                })
+                v.col("cp_consent_box", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: consent_st }) { mut v =>
+                    v.text("ct", tr(l, "CONFIRM CARDPLACE.NET OPT-IN", "ПОДТВЕРЖДЕНИЕ ПОДКЛЮЧЕНИЯ CARDPLACE.NET"), h2_st)
+                    v.text_box(
+                        "cb",
+                        tr(l, "cardplace.net does not offer a public API. This optional adapter opens public catalog pages sequentially (single thread with delays) via blood-browser. Use it strictly for personal, non-commercial collection valuation. By confirming, you accept responsibility for enabling this source.", "У cardplace.net нет публичного API: этот адаптер открывает публичные страницы каталога последовательно в 1 поток с паузами через blood-browser. Используйте его только для личной некоммерческой оценки коллекции. Подтверждая, вы принимаете ответственность за подключение источника."),
+                        .Fill, .Hug, sub_st,
+                    )
+                    v.row("cp_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        blood_btn(mut v, "cp_accept", tr(l, "Confirm & Enable cardplace.net", "Подтвердить и включить cardplace.net"), .Primary, 32.0, 12.0, false, s.is_busy, Msg.ConfirmCardplaceConsent)
+                        blood_btn(mut v, "cp_cancel", tr(l, "Stay on Scryfall API", "Остаться на Scryfall API"), .Ghost, 32.0, 12.0, false, false, Msg.CancelCardplaceConsent)
+                    }
+                }
+            }
+        }
+
+        // ── Section 3: AI Card Photo Vision (OpenCode Go) ─────────────
+        v.col("sec_ai", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: sec_card_st }) { mut v =>
+            v.row("ah", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let sq = v.style(ui.Style { bg: .Some(blood) })
+                v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: sq })
+                v.text("at", tr(l, "AI CARD PHOTO RECOGNITION (OPENCODE GO VISION)", "ИИ-РАСПОЗНАВАНИЕ ПО ФОТО (OPENCODE GO VISION)"), h2_st)
+                v.spacer("sp", .Fill, .Hug)
+                blood_badge(
+                    mut v,
+                    "ab",
+                    if s.has_go_key { tr(l, "KEY SAVED", "КЛЮЧ СОХРАНЁН") } else { tr(l, "NOT SET", "НЕТ КЛЮЧА") },
+                    if s.has_go_key { white } else { blood_bright },
+                    if s.has_go_key { bdr_red } else { bdr_dark },
+                )
+            }
+            v.text_box(
+                "ad",
+                tr(l, "Upload individual card photos or entire binder folders. Vision identifies every card, set code, foil status, and quantity automatically.", "Загружайте отдельные фото карт или целые папки с биндерами. ИИ автоматически распознает названия, сеты, foil и количество копий."),
+                .Fill, .Hug, sub_st,
+            )
+            v.row("ai_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                blood_btn(
+                    mut v,
+                    "paste_key",
+                    if s.has_go_key { tr(l, "Update Key from Clipboard", "Обновить ключ из буфера") } else { tr(l, "Paste Key from Clipboard", "Вставить ключ из буфера") },
+                    .Primary, 32.0, 12.0, false, s.is_busy, Msg.PasteGoKey,
+                )
+                if s.has_go_key {
+                    blood_btn(mut v, "clear_key", tr(l, "Clear Key", "Удалить ключ"), .Ghost, 32.0, 12.0, false, s.is_busy, Msg.ClearGoKey)
+                }
+                blood_btn(mut v, "cycle_model", tr(l, "Model: ${s.vision_model}", "Модель: ${s.vision_model}"), .Secondary, 32.0, 12.0, false, s.is_busy, Msg.CycleVisionModel)
+                blood_btn(
+                    mut v,
+                    "toggle_auto",
+                    if s.auto_scan_after_vision {
+                        tr(l, "Auto-price after AI: ON", "Авто-поиск цен: ВКЛ")
+                    } else {
+                        tr(l, "Auto-price after AI: OFF", "Авто-поиск цен: ВЫКЛ")
+                    },
+                    if s.auto_scan_after_vision { .Primary } else { .Secondary },
+                    32.0, 12.0, false, s.is_busy, Msg.ToggleAutoScan,
+                )
+            }
+            v.text_box(
+                "ai_priv",
+                tr(l, "Privacy: Your API key is stored locally in %LOCALAPPDATA%\\MTGPriceScraper and passed to curl.exe strictly via stdin (--config -).", "Приватность: ключ хранится локально в %LOCALAPPDATA%\\MTGPriceScraper и передаётся в curl.exe строго через stdin (--config -)."),
+                .Fill, .Hug, dim_st,
+            )
+        }
+
+        // ── Section 4: Updates & Version (GitHub Releases) ────────────
+        v.col("sec_upd", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: sec_card_st }) { mut v =>
+            let has_upd = if s.update_info is .Some(info) { info.has_update } else { false }
+            let latest_ver = if s.update_info is .Some(info) { info.latest_version.clone() } else { APP_VERSION }
+            let can_dl = if s.update_info is .Some(info) { info.has_update && !info.download_url.is_empty() } else { false }
+            let rel_url = if s.update_info is .Some(info) { info.release_url.clone() } else { "https://github.com/$GITHUB_REPO/releases" }
+
+            v.row("uh", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let sq = v.style(ui.Style { bg: .Some(if has_upd { blood_bright } else { blood }) })
+                v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: sq })
+                v.text("ut", tr(l, "AUTO-UPDATES (GITHUB RELEASES)", "АВТООБНОВЛЕНИЯ (GITHUB RELEASES)"), h2_st)
+                v.spacer("sp", .Fill, .Hug)
+                blood_badge(
+                    mut v,
+                    "ub",
+                    if has_upd { "v$APP_VERSION → v$latest_ver" } else { "v$APP_VERSION" },
+                    if has_upd { blood_bright } else { white },
+                    bdr_red,
+                )
+            }
+
+            let upd_msg = if !s.update_status.is_empty() {
+                s.update_status
+            } else {
+                tr(l, "Current version: v$APP_VERSION. Checks GitHub Releases automatically on startup.", "Текущая версия: v$APP_VERSION. Автопроверка GitHub Releases выполняется при запуске.")
+            }
+            v.text_box("ud", upd_msg, .Fill, .Hug, sub_st)
+
+            v.row("upd_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                blood_btn(
+                    mut v,
+                    "chk_upd",
+                    if s.checking_update { tr(l, "Checking...", "Проверка...") } else { tr(l, "Check for Updates", "Проверить обновления") },
+                    .Secondary, 32.0, 12.0, false, s.is_busy || s.checking_update || s.downloading_update, Msg.CheckUpdates,
+                )
+                if can_dl {
+                    blood_btn(
+                        mut v,
+                        "inst_upd",
+                        if s.downloading_update { tr(l, "Downloading...", "Скачивание...") } else { tr(l, "Install v$latest_ver & Restart", "Установить v$latest_ver и перезапустить") },
+                        .Primary, 32.0, 12.0, false, s.is_busy || s.downloading_update, Msg.InstallUpdate,
+                    )
+                }
+                blood_btn(mut v, "open_rel", tr(l, "GitHub Releases", "Релизы на GitHub"), .Ghost, 32.0, 11.5, false, false, Msg.OpenLink { url: rel_url })
+            }
+        }
+
+        // Settings status feedback bar
+        if !s.status.is_empty() {
+            let st_bar = v.style(ui.Style {
+                bg: .Some(bg_black)
+                radius: 4.0
+                pad: ui.Insets.xy(12.0, 8.0)
+                border_w: 1.0
+                border: .Some(bdr_dark)
+            })
+            v.row("set_st", ui.Box { w: .Fill, h: .Hug, style: st_bar }) { mut v =>
+                v.text_box("msg", s.status, .Fill, .Hug, sub_st)
+            }
+        }
+    }
+}
+
+// ─── Main View ────────────────────────────────────────────────────────
+
+priv fn draw_gui(s: GuiState, mut v: ui.View<Msg>) {
+    let bg_black = col_black()
+    let bg_panel = col_panel()
+    let bg_elev = col_elev()
+    let bdr_dark = col_border_dark()
+    let bdr_red = col_border_red()
+    let blood = col_blood()
+    let blood_bright = col_blood_bright()
+    let white = col_white()
+    let sub = col_sub()
+    let dim = col_dim()
+    let l = s.lang
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(bg_black)
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+
+    let total_cards: u64 = 0u64
+    let ok_count: u64 = 0u64
+    let fail_count: u64 = 0u64
+    for r in s.results {
+        total_cards += r.cards.len()
+        if r.success { ok_count += 1u64 } else { fail_count += 1u64 }
+    }
+    let summary = compute_collection_summary(s.results)
+    let vp_w = std.num.max<f32>(320.0, v.vp().w - 28.0)
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        // ── Top GPU Animated Crimson Pixel Curtain ────────────────────
+        v.canvas("blood_curtain", ui.Size { w: vp_w, h: 24.0 }, |mut c, t| {
+            paint_blood_drip_curtain(mut c, t)
+        })
+        v.decorative()
+
+        // ── Clean Top Header Bar ──────────────────────────────────────
+        let header_st = v.style(ui.Style {
+            bg: .Some(bg_panel)
+            radius: 6.0
+            pad: ui.Insets.xy(14.0, 10.0)
+            border_w: 1.0
+            border: .Some(bdr_red)
+        })
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: header_st }) { mut v =>
+            // Clean geometric pixel emblem (NO dripping blood)
+            v.canvas("blood_emblem", ui.Size { w: 36.0, h: 36.0 }, |mut c, t| {
+                paint_blood_emblem(mut c, t)
+            })
+            v.decorative()
+
+            v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("brand_line", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let title_st = v.style(ui.Style {
+                        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD)
+                        color: .Some(white)
+                    })
+                    let edition_st = v.style(ui.Style {
+                        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD)
+                        color: .Some(blood_bright)
+                    })
+                    v.text("t1", "MTG PRICE", title_st)
+                    v.text("t2", "// BLOOD EDITION", edition_st)
+                }
+                let sub_st = v.style(ui.Style {
+                    font: ui.Font.sized(10.5, ui.FACE_MONO)
+                    color: .Some(sub)
+                })
+                let sub_line = if s.price_source is .Cardplace {
+                    "CARDPLACE.NET (RUB)  ·  BLOOD 0.0.25  ·  AI VISION"
+                } else {
+                    "SCRYFALL API (USD)  ·  BLOOD 0.0.25  ·  AI VISION"
+                }
+                v.text("sub", sub_line, sub_st)
+            }
+
+            let src_badge = if s.price_source is .Cardplace { "CARDPLACE · RUB" } else { "SCRYFALL · USD" }
+            blood_badge(mut v, "src_badge", src_badge, white, bdr_red)
+
+            if s.update_info is .Some(info) {
+                if info.has_update {
+                    blood_btn(mut v, "upd_hdr", tr(l, "Update v${info.latest_version}", "Обновление v${info.latest_version}"), .Primary, 28.0, 11.5, false, false, Msg.OpenSettings)
+                }
+            }
+
+            blood_btn(
+                mut v,
+                "nav_scan",
+                tr(l, "Scanner", "Сканер"),
+                if s.page is .Scanner { .Primary } else { .Secondary },
+                28.0, 12.0, false, false, Msg.OpenScanner,
+            )
+            blood_btn(
+                mut v,
+                "nav_settings",
+                tr(l, "Settings", "Настройки"),
+                if s.page is .Settings { .Primary } else { .Secondary },
+                28.0, 12.0, false, false, Msg.OpenSettings,
+            )
+
+            if s.last_report_file is .Some(_) {
+                blood_btn(mut v, "open_report_top", tr(l, "Open .md", "Открыть .md"), .Primary, 28.0, 11.5, false, false, Msg.OpenReport)
+            }
+        }
+
+        // ── Body Area: Either Clean Settings Page OR Main Scanner ─────
+        let body_pad = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 0.0, bottom: 14.0, left: 0.0 } })
+        if s.page is .Settings {
+            v.row("settings_wrap", ui.Box { w: .Fill, h: .Fill, style: body_pad }) { mut v =>
+                draw_settings_page(s, mut v)
+            }
+        } else {
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_pad }) { mut v =>
+                // ── Left Sidebar: Cards, Photos, Queue, Status ────────
+                v.col("left", ui.Box { w: .Fixed { pt: 350.0 }, h: .Fill, gap: 10.0 }) { mut v =>
+                    let card_st = v.style(ui.Style {
+                        bg: .Some(bg_panel)
+                        radius: 6.0
+                        pad: ui.Insets.all(14.0)
+                        border_w: 1.0
+                        border: .Some(bdr_dark)
+                    })
+                    v.col("input_card", ui.Box { w: .Fill, h: .Fill, gap: 9.0, style: card_st }) { mut v =>
+                        let sec_st = v.style(ui.Style {
+                            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                            color: .Some(white)
+                        })
+                        let hint_st = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            color: .Some(sub)
+                        })
+                        v.row("in_hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            let dot_st = v.style(ui.Style { bg: .Some(blood_bright) })
+                            v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+                            v.text("lbl", tr(l, "CARDS & PHOTO VISION", "КАРТЫ И ФОТО (ИИ)"), sec_st)
+                        }
+
+                        v.row("add_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            let field_st = v.style(ui.Style {
+                                pad: ui.Insets.xy(10.0, 6.0)
+                                radius: 4.0
+                                bg: .Some(bg_black)
+                                color: .Some(white)
+                                border_w: 1.0
+                                border: .Some(bdr_red)
+                                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                            })
+                            v.text_field("card_input", "Lightning Bolt, Sol Ring...", s.input, ui.FieldSpec {
+                                w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st,
+                            }, |move c| Msg.FieldEdit { change: move c })
+                            v.on_key(.Enter, ui.Mods {}, Msg.AddInput)
+
+                            blood_btn(mut v, "add_btn", "+", .Primary, 34.0, 15.0, false, s.is_busy, Msg.AddInput)
+                        }
+
+                        v.row("photo_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            blood_btn(mut v, "photo_files_btn", tr(l, "Photos (AI)", "Фото карт (ИИ)"), .Secondary, 30.0, 12.0, true, s.is_busy, Msg.PickPhotos)
+                            blood_btn(mut v, "photo_dir_btn", tr(l, "Folder (AI)", "Папка фото (ИИ)"), .Secondary, 30.0, 12.0, true, s.is_busy, Msg.PickPhotoFolder)
+                        }
+
+                        v.row("import_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            blood_btn(mut v, "paste_btn", tr(l, "Paste", "Буфер"), .Ghost, 26.0, 11.0, true, s.is_busy, Msg.PasteClipboard)
+                            blood_btn(mut v, "file_btn", tr(l, "Import", "Из .txt"), .Ghost, 26.0, 11.0, true, s.is_busy, Msg.ImportFile)
+                            blood_btn(mut v, "sample_btn", tr(l, "Sample", "Пример"), .Ghost, 26.0, 11.0, false, s.is_busy, Msg.LoadSample)
+                            blood_btn(mut v, "clear_btn", tr(l, "Clear", "Очистить"), .Ghost, 26.0, 11.0, false, s.is_busy || s.queue.is_empty(), Msg.ClearQueue)
+                        }
+
+                        let red_div = v.style(ui.Style { bg: .Some(bdr_dark) })
+                        v.rect("q_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: red_div })
+
+                        v.row("q_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                            v.text("q_title", tr(l, "QUEUE (${s.queue.len()})", "ОЧЕРЕДЬ (${s.queue.len()})"), hint_st)
+                        }
+
+                        let q_scroll_st = v.style(ui.Style {
+                            bg: .Some(bg_black)
+                            radius: 4.0
+                            pad: ui.Insets.all(6.0)
+                            border_w: 1.0
+                            border: .Some(bdr_dark)
+                        })
+                        v.scroll("queue_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: q_scroll_st }) { mut v =>
+                            if s.queue.is_empty() {
+                                v.col("empty_q", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0), align: .Center }) { mut v =>
+                                    v.text("eq_t", tr(l, "Queue is empty — type a card or upload photos", "Очередь пуста — введите карту или загрузите фото"), hint_st)
+                                }
+                            } else {
+                                let item_st = v.style(ui.Style {
+                                    bg: .Some(bg_elev)
+                                    radius: 4.0
+                                    pad: ui.Insets.xy(10.0, 6.0)
+                                    border_w: 1.0
+                                    border: .Some(bdr_dark)
+                                })
+                                let item_txt_st = v.style(ui.Style {
+                                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                                    color: .Some(white)
+                                })
+                                let note_st = v.style(ui.Style {
+                                    font: ui.Font.sized(10.5, ui.FACE_MONO)
+                                    color: .Some(sub)
+                                })
+                                for i in 0..s.queue.len() {
+                                    let item = s.queue[i]
+                                    v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: item_st }) { mut v =>
+                                        let num_st = v.style(ui.Style {
+                                            font: ui.Font.sized(11.0, ui.FACE_MONO)
+                                            color: .Some(blood_bright)
+                                        })
+                                        v.text("n", "${i + 1u64}.", num_st)
+                                        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                                            let label = if item.qty > 1u64 { "${item.name}  ×${item.qty}" } else { item.name }
+                                            v.text_box("card", label, .Fill, .Hug, item_txt_st)
+                                            if !item.note.is_empty() {
+                                                v.text_box("note", item.note, .Fill, .Hug, note_st)
+                                            }
+                                        }
+                                        if !s.is_busy {
+                                            blood_btn(mut v, "rm", "×", .Ghost, 24.0, 12.0, false, false, Msg.RemoveCard { idx: i })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        v.row("scan_btns", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                            if s.is_busy {
+                                blood_btn(mut v, "stop_btn", tr(l, "STOP", "ОСТАНОВИТЬ"), .Danger, 40.0, 13.5, true, false, Msg.StopScan)
+                            } else {
+                                blood_btn(
+                                    mut v,
+                                    "start_btn",
+                                    tr(l, "SCAN PRICES", "НАЧАТЬ ПОИСК ЦЕН"),
+                                    .Primary,
+                                    40.0,
+                                    13.5,
+                                    true,
+                                    s.queue.is_empty() && s.input.value.trim().is_empty(),
+                                    Msg.StartScan,
+                                )
+                            }
+                        }
+                    }
+
+                    // Status & Metrics card
+                    v.col("status_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                        v.row("st_hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            let dot_st = v.style(ui.Style { bg: .Some(if s.is_busy { blood_bright } else { blood }) })
+                            v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+                            let st_title = v.style(ui.Style {
+                                font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                                color: .Some(white)
+                            })
+                            v.text("st_t", if s.is_busy { s.busy_label } else { tr(l, "STATUS", "СТАТУС") }, st_title)
+                            if s.progress_total > 0u64 {
+                                blood_badge(mut v, "prog_b", "${s.progress_done}/${s.progress_total}", white, bdr_red)
+                            }
+                        }
+
+                        let status_box_st = v.style(ui.Style {
+                            bg: .Some(bg_black)
+                            radius: 4.0
+                            pad: ui.Insets.xy(10.0, 8.0)
+                            border_w: 1.0
+                            border: .Some(if s.is_busy { blood_bright } else { bdr_dark })
+                        })
+                        v.col("st_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: status_box_st }) { mut v =>
+                            let st_txt = v.style(ui.Style {
+                                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                                color: .Some(white)
+                            })
+                            v.text_box("msg", s.status, .Fill, .Hug, st_txt)
+                            if s.is_busy {
+                                v.canvas("scan_pulse", ui.Size { w: 300.0, h: 6.0 }, |mut c, t| {
+                                    paint_blood_scan_bar(mut c, t)
+                                })
+                                v.decorative()
+                            }
+                        }
+
+                        v.row("stats_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            draw_stat_tile(mut v, "st_found", std.text.show(total_cards), tr(l, "Found", "Найдено"), white)
+                            draw_stat_tile(mut v, "st_ok", std.text.show(ok_count), tr(l, "OK", "Успех"), white)
+                            draw_stat_tile(mut v, "st_fail", std.text.show(fail_count), tr(l, "Errors", "Ошибки"), blood_bright)
+                        }
+                    }
+                }
+
+                // ── Right Panel: Summary + Results Table ──────────────
+                let right_st = v.style(ui.Style {
+                    bg: .Some(bg_panel)
+                    radius: 6.0
+                    pad: ui.Insets.all(14.0)
+                    border_w: 1.0
+                    border: .Some(bdr_dark)
+                })
+                v.col("right", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: right_st }) { mut v =>
+                    v.row("res_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        let dot_st = v.style(ui.Style { bg: .Some(blood_bright) })
+                        v.rect("sq", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+                        let rh_st = v.style(ui.Style {
+                            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+                            color: .Some(white)
+                        })
+                        v.text("rh", tr(l, "RESULTS & COMPARISON", "РЕЗУЛЬТАТЫ И СРАВНЕНИЕ"), rh_st)
+                        blood_badge(mut v, "res_cnt", "${s.results.len()}", white, bdr_red)
+                        v.spacer("sp_r", .Fill, .Hug)
+
+                        blood_btn(mut v, "s_ord", tr(l, "Order", "Порядок"), if s.sort_mode is .Order { .Primary } else { .Ghost }, 26.0, 11.0, false, false, Msg.SetSort { mode: .Order })
+                        blood_btn(mut v, "s_min", tr(l, "Min ↓", "Мин. ↓"), if s.sort_mode is .MinDesc { .Primary } else { .Ghost }, 26.0, 11.0, false, false, Msg.SetSort { mode: .MinDesc })
+                        blood_btn(mut v, "s_avg", tr(l, "Avg ↓", "Сред. ↓"), if s.sort_mode is .AvgDesc { .Primary } else { .Ghost }, 26.0, 11.0, false, false, Msg.SetSort { mode: .AvgDesc })
+                        blood_btn(mut v, "s_max", tr(l, "Max ↓", "Макс. ↓"), if s.sort_mode is .MaxDesc { .Primary } else { .Ghost }, 26.0, 11.0, false, false, Msg.SetSort { mode: .MaxDesc })
+                        blood_btn(mut v, "open_dir", tr(l, "Results", "Папка"), .Secondary, 26.0, 11.0, false, false, Msg.OpenResultsDir)
+                    }
+
+                    if summary.total_found > 0u64 {
+                        v.row("sum_strip", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                            draw_stat_tile(mut v, "sum_min", format_price(summary.sum_min, summary.currency), tr(l, "Total Min (${summary.total_copies})", "Итого мин. (${summary.total_copies} шт)"), white)
+                            draw_stat_tile(mut v, "sum_avg", format_price(summary.sum_avg, summary.currency), tr(l, "Total Avg", "Итого средняя"), white)
+                            draw_stat_tile(mut v, "sum_max", format_price(summary.sum_max, summary.currency), tr(l, "Total Max", "Итого макс."), blood_bright)
+                            draw_stat_tile(mut v, "sum_top", format_price(summary.top_min_price, summary.currency), tr(l, "Top: ${summary.top_card}", "Топ: ${summary.top_card}"), blood_bright)
+                        }
+                    }
+
+                    let cols: [ui.GridTrack; 8] = [
+                        .Fr { n: 1.5 },
+                        .Fr { n: 1.6 },
+                        .Fr { n: 1.4 },
+                        .Fixed { pt: 88.0 },
+                        .Fixed { pt: 92.0 },
+                        .Fixed { pt: 88.0 },
+                        .Fixed { pt: 46.0 },
+                        .Fixed { pt: 74.0 },
+                    ]
+
+                    let tbl_hdr_st = v.style(ui.Style {
+                        bg: .Some(bg_elev)
+                        radius: 4.0
+                        pad: ui.Insets.xy(10.0, 8.0)
+                        border_w: 1.0
+                        border: .Some(bdr_red)
+                    })
+                    let col_hdr_l = v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                        color: .Some(white)
+                    })
+                    let col_hdr_r = v.style(ui.Style {
+                        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Right)
+                        color: .Some(white)
+                    })
+                    let col_hdr_c = v.style(ui.Style {
+                        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center)
+                        color: .Some(white)
+                    })
+
+                    v.grid("tbl_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: tbl_hdr_st }, cols) { mut v =>
+                        v.text_box("h0", tr(l, "Query", "Запрос"), .Fill, .Hug, col_hdr_l)
+                        v.text_box("h1", tr(l, "Card Name", "Название"), .Fill, .Hug, col_hdr_l)
+                        v.text_box("h2", if s.price_source is .Cardplace { "RU" } else { tr(l, "Set / Printed", "RU / Сет") }, .Fill, .Hug, col_hdr_l)
+                        v.text_box("h3", tr(l, "Min", "Мин."), .Fill, .Hug, col_hdr_r)
+                        v.text_box("h4", tr(l, "Max", "Макс."), .Fill, .Hug, col_hdr_r)
+                        v.text_box("h5", tr(l, "Avg", "Сред."), .Fill, .Hug, col_hdr_r)
+                        v.text_box("h6", tr(l, "Cnt", "Шт."), .Fill, .Hug, col_hdr_c)
+                        v.text_box("h7", tr(l, "Link", "Ссылка"), .Fill, .Hug, col_hdr_c)
+                    }
+
+                    v.scroll("res_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                        if s.results.is_empty() {
+                            let empty_title = v.style(ui.Style {
+                                font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+                                color: .Some(white)
+                            })
+                            let empty_sub = v.style(ui.Style {
+                                font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+                                color: .Some(sub)
+                            })
+                            v.col("empty_res", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                                v.canvas("empty_blood_art", ui.Size { w: 280.0, h: 146.0 }, |mut c, t| {
+                                    paint_blood_empty_matrix(mut c, t)
+                                })
+                                v.decorative()
+                                v.text("et", if s.is_busy { s.busy_label } else { tr(l, "READY TO SCAN", "ГОТОВ К СКАНИРОВАНИЮ") }, empty_title)
+                                v.text("e1", tr(l, "Upload card photos (AI) or enter card names on the left to compare live market prices", "Загрузите фото карточек (ИИ) или введите названия слева — здесь появится сравнение цен"), empty_sub)
+                            }
+                        } else {
+                            let q_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(blood_bright) })
+                            let sub_note_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(dim) })
+                            let name_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(white) })
+                            let ru_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(sub) })
+                            let min_st = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_MONO, .Right), color: .Some(white) })
+                            let max_st = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_MONO, .Right), color: .Some(blood_bright) })
+                            let avg_st = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_MONO, .Right), color: .Some(sub) })
+                            let cnt_st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MONO, .Center), color: .Some(white) })
+                            let err_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(blood_bright) })
+
+                            let order = sorted_result_indices(s.results, s.sort_mode)
+                            for pos in 0..order.len() {
+                                let idx = order[pos]
+                                let res = s.results[idx]
+                                let row_bg = if pos % 2u64 == 0u64 { bg_black } else { bg_elev }
+                                let row_st = v.style(ui.Style {
+                                    bg: .Some(row_bg)
+                                    radius: 4.0
+                                    pad: ui.Insets.xy(10.0, 8.0)
+                                    border_w: 1.0
+                                    border: .Some(bdr_dark)
+                                })
+
+                                if res.success && !res.cards.is_empty() {
+                                    for cidx in 0..res.cards.len() {
+                                        let card = res.cards[cidx]
+                                        let rkey = "r_${idx}_${cidx}"
+                                        let q_disp = if res.qty > 1u64 { "${res.query} ×${res.qty}" } else { res.query }
+                                        v.grid(rkey, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st }, cols) { mut v =>
+                                            v.col("c0", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                                                v.text_box("qt", if cidx == 0u64 { q_disp } else { "" }, .Fill, .Hug, q_st)
+                                                if cidx == 0u64 && !res.note.is_empty() {
+                                                    v.text_box("qn", res.note, .Fill, .Hug, sub_note_st)
+                                                }
+                                            }
+                                            v.text_box("c1", if card.name.is_empty() { "—" } else { card.name }, .Fill, .Hug, name_st)
+                                            v.text_box("c2", if card.nameRu.is_empty() { "—" } else { card.nameRu }, .Fill, .Hug, ru_st)
+                                            v.text_box("c3", format_price(card.minPrice, card.currency), .Fill, .Hug, min_st)
+                                            v.text_box("c4", format_price(card.maxPrice, card.currency), .Fill, .Hug, max_st)
+                                            v.text_box("c5", format_price(card.avgPrice, card.currency), .Fill, .Hug, avg_st)
+                                            v.text_box("c6", std.text.show(card.pricesCount), .Fill, .Hug, cnt_st)
+                                            let link_lbl = if card.currency == "RUB" {
+                                                tr(l, "Buy", "Купить")
+                                            } else {
+                                                tr(l, "Open", "Открыть")
+                                            }
+                                            blood_btn(mut v, "buy", link_lbl, .Primary, 26.0, 11.0, true, false, Msg.OpenLink { url: card.link.clone() })
+                                        }
+                                    }
+                                } else {
+                                    let err_msg = res.error.clone().unwrap_or(tr(l, "Not found", "Не найдено"))
+                                    let err_row_st = v.style(ui.Style {
+                                        bg: .Some(ui.Color.from_rgb(0x1f0003u32, 1.0))
+                                        radius: 4.0
+                                        pad: ui.Insets.xy(10.0, 8.0)
+                                        border_w: 1.0
+                                        border: .Some(blood)
+                                    })
+                                    v.row_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: err_row_st }) { mut v =>
+                                        v.text_box("eq", res.query, .Fixed { pt: 160.0 }, .Hug, q_st)
+                                        v.text_box("em", tr(l, "Error: $err_msg", "Ошибка: $err_msg"), .Fill, .Hug, err_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn run_scan_pipeline(
+    items: Vec<QueueItem>,
+    source: PriceSource,
+    curl_bin: str,
+    browser: BrowserCmd,
+    cancel_ref: std.sync.Shared<std.sync.Atomic<bool>>,
+    sink: std.sync.Sink<WorkerEvent>,
+) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let total = items.len()
+    let done: u64 = 0u64
+    let collected: Vec<ScanResult> = []
+
+    for item in items {
+        if cancel_ref.with(|a| a.load(.Acquire)) {
+            break
+        }
+        let res = fetch_card_prices_with_retries(source, curl_bin, browser, item.name, cancel_ref, |msg| {
+            let _ = sink.try_send(WorkerEvent.Status {
+                text: msg.clone(),
+                done,
+                total,
+            })
+        })
+        res.qty = item.qty
+        res.note = item.note.clone()
+        done += 1u64
+        let res_ui = res.clone()
+        collected.push(move res)
+        let _ = sink.try_send(WorkerEvent.CardDone {
+            result: move res_ui,
+            done,
+            total,
+        })
+    }
+
+    let stopped = cancel_ref.with(|a| a.load(.Acquire))
+    let report_file: Option<str> = .None
+    let report_path: Option<str> = .None
+    if !collected.is_empty() {
+        let saved = try {
+            let (fnm, fp) = save_to_markdown(collected)?
+            Option<(str, str)>.Some((fnm, fp))
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if saved is .Some((fnm, fp)) {
+            report_file = .Some(fnm)
+            report_path = .Some(fp)
+        }
+    }
+
+    let sum = compute_collection_summary(collected)
+    let summary_text = if stopped {
+        "Stopped by user"
+    } else if sum.total_found > 0u64 {
+        "Done! ${sum.total_found} cards (${sum.total_copies} total) · Min total: ${format_price(sum.sum_min, sum.currency)}"
+    } else {
+        "Scan complete"
+    }
+
+    let _ = sink.try_send(WorkerEvent.Finished {
+        report_file: move report_file,
+        report_path: move report_path,
+        stopped,
+        summary: summary_text,
+    })
+}
+
+pub fn run_gui() -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    let browser = resolve_browser()
+    let tmp_dir = system_temp_dir()
+    let curl_bin = system_curl_bin()
+    let initial_key = load_opencode_key()
+    let initial_consent = load_cardplace_consent()
+    let initial_source = load_price_source()
+    let initial_lang = load_app_lang()
+    let state = GuiState {
+        status: tr(initial_lang, "Ready. Enter card names or upload photos to scan prices.", "Готов к работе. Введите карты или загрузите фото карточек."),
+        busy_label: tr(initial_lang, "SCANNING...", "СКАНИРОВАНИЕ..."),
+        lang: initial_lang,
+        browser_label: browser.label.clone(),
+        price_source: initial_source,
+        cardplace_consent: initial_consent,
+        has_go_key: validate_api_key(initial_key),
+        vision_model: load_vision_model(),
+        checking_update: true,
+        pending_job: .Some(WorkerJob.CheckUpdate { curl_bin: curl_bin.clone() }),
+    }
+
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+
+    let ch = std.sync.Channel.new<WorkerEvent>(128u64)
+    defer std.sync.Channel.release(move ch)
+
+    let job_ch = std.sync.Channel.new<WorkerJob>(4u64)
+    defer std.sync.Channel.release(move job_ch)
+
+    let cancel_flag = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move cancel_flag)
+
+    scope {
+        let worker = fork {
+            let sink = ch.sink()
+            defer std.sync.Sink.release(move sink)
+            let cancel_ref = cancel_flag.share()
+            defer std.sync.Shared.release_atomic(move cancel_ref)
+
+            loop {
+                let job = try { job_ch.recv()? } catch { std.sync.ChannelClosed {} => break }
+                match move job {
+                    .Scan { items, source: job_source, curl_bin: job_curl, browser: job_browser } => {
+                        run_scan_pipeline(items, job_source, job_curl, job_browser, cancel_ref, sink)
+                    }
+                    .CheckUpdate { curl_bin: job_curl } => {
+                        let res = check_for_updates(job_curl)
+                        let _ = sink.try_send(WorkerEvent.UpdateChecked { info: move res })
+                    }
+                    .DownloadUpdate { curl_bin: job_curl, download_url, tmp_dir: job_tmp } => {
+                        let res = download_update_binary(job_curl, download_url, job_tmp)
+                        let _ = sink.try_send(WorkerEvent.UpdateDownloaded { staged_path: move res })
+                    }
+                    .Vision { photo_paths, vision, auto_scan, source: job_source, browser: job_browser } => {
+                        let total_photos = photo_paths.len()
+                        let recognized_items: Vec<QueueItem> = []
+
+                        for i in 0..total_photos {
+                            if cancel_ref.with(|a| a.load(.Acquire)) {
+                                break
+                            }
+                            let p = photo_paths[i]
+                            let fname = leaf_filename(p)
+                            let _ = sink.try_send(WorkerEvent.Status {
+                                text: "AI (${vision.model}) scanning photo ${i + 1u64}/$total_photos: $fname...",
+                                done: i,
+                                total: total_photos,
+                            })
+
+                            match recognize_cards_from_photo(p, vision) {
+                                .Ok(cards) => {
+                                    let batch: Vec<QueueItem> = []
+                                    for c in cards {
+                                        let qi = recognized_to_queue_item(c, fname)
+                                        let _ = add_queue_item_merged(mut recognized_items, qi)
+                                        batch.push(move qi)
+                                    }
+                                    let _ = sink.try_send(WorkerEvent.VisionFound {
+                                        items: move batch,
+                                        photo_name: fname,
+                                        done: i + 1u64,
+                                        total: total_photos,
+                                    })
+                                }
+                                .Err(err) => {
+                                    let _ = sink.try_send(WorkerEvent.VisionError {
+                                        photo_name: fname,
+                                        error: move err,
+                                        done: i + 1u64,
+                                        total: total_photos,
+                                    })
+                                }
+                            }
+                        }
+
+                        let stopped = cancel_ref.with(|a| a.load(.Acquire))
+                        if !stopped && auto_scan && !recognized_items.is_empty() {
+                            let src_lbl = if job_source is .Cardplace { "cardplace.net" } else { "Scryfall API" }
+                            let _ = sink.try_send(WorkerEvent.Status {
+                                text: "Recognized ${recognized_items.len()} cards. Fetching prices ($src_lbl)...",
+                                done: 0u64,
+                                total: recognized_items.len(),
+                            })
+                            run_scan_pipeline(recognized_items, job_source, vision.curl_bin, job_browser, cancel_ref, sink)
+                        } else {
+                            let msg = if stopped {
+                                "Vision recognition stopped by user"
+                            } else if recognized_items.is_empty() {
+                                "No MTG cards recognized in selected photos"
+                            } else {
+                                "Recognized ${recognized_items.len()} cards. Press SCAN PRICES to price them."
+                            }
+                            let _ = sink.try_send(WorkerEvent.Finished {
+                                report_file: .None,
+                                report_path: .None,
+                                stopped,
+                                summary: msg,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+
+        while runner.next(
+            mut state,
+            |s, mut sh| {
+                let spec = ui.app.WindowSpec {
+                    kind: .Standard {
+                        initial_size: ui.app.Size.new(WIN_W, WIN_H),
+                        min: .Some(ui.app.Size.new(MIN_W, MIN_H)),
+                    },
+                    theme: .Dark,
+                }
+                sh.window_with(ui.app.MAIN, "MTG PRICE // BLOOD EDITION", spec)
+                if s.is_busy || s.checking_update || s.downloading_update {
+                    sh.every("poll_worker", std.time.millis(60), Msg.PollWorker)
+                }
+            },
+            |_win, s, mut v| {
+                draw_gui(s, mut v)
+            },
+            |mut s, move msg, mut _cmds| {
+                let l = s.lang
+                match move msg {
+                    .FieldEdit { change } => {
+                        let _ = s.input.apply_change(change)
+                    }
+                    .AddInput => {
+                        if !s.is_busy {
+                            let added = add_cards_unique(mut s.queue, s.input.value)
+                            if added > 0u64 {
+                                s.input.set("")
+                                s.status = tr(l, "Added $added card(s) (queue: ${s.queue.len()})", "Добавлено карт: $added (в очереди: ${s.queue.len()})")
+                            }
+                        }
+                    }
+                    .PasteClipboard => {
+                        if !s.is_busy {
+                            match read_clipboard_text() {
+                                .Some(clip) => {
+                                    let added = add_cards_unique(mut s.queue, clip)
+                                    s.status = if added > 0u64 {
+                                        tr(l, "Pasted $added card(s) from clipboard", "Вставлено из буфера: $added карт")
+                                    } else {
+                                        tr(l, "No new card names in clipboard", "В буфере нет новых названий карт")
+                                    }
+                                }
+                                .None => {
+                                    s.status = tr(l, "Clipboard is empty", "Буфер обмена пуст")
+                                }
+                            }
+                        }
+                    }
+                    .ImportFile => {
+                        if !s.is_busy {
+                            if pick_text_file() is .Some(path) {
+                                let loaded = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch {
+                                    std.sys.IoError { .. } => .None,
+                                    std.Malformed { .. } => .None,
+                                }
+                                if loaded is .Some(text) {
+                                    let added = add_cards_unique(mut s.queue, text)
+                                    s.status = tr(l, "Imported $added card(s) from file", "Загружено из файла: $added карт")
+                                } else {
+                                    s.status = tr(l, "Failed to read selected file", "Не удалось прочитать выбранный файл")
+                                }
+                            }
+                        }
+                    }
+                    .PickPhotos => {
+                        if !s.is_busy {
+                            let key = load_opencode_key()
+                            if !validate_api_key(key) {
+                                s.has_go_key = false
+                                s.page = .Settings
+                                s.status = tr(l, "Add your OpenCode Go API key in Settings first.", "Сначала добавьте ключ OpenCode Go в Настройках.")
+                            } else {
+                                let photos = pick_photo_files()
+                                if !photos.is_empty() {
+                                    s.is_busy = true
+                                    s.busy_label = tr(l, "AI SCANNING PHOTOS...", "ИИ РАСПОЗНАЁТ ФОТО...")
+                                    s.progress_done = 0u64
+                                    s.progress_total = photos.len()
+                                    if s.auto_scan_after_vision {
+                                        s.results.clear()
+                                    }
+                                    s.status = tr(l, "Sending ${photos.len()} photo(s) to OpenCode Go (${s.vision_model})...", "Отправляю ${photos.len()} фото в OpenCode Go (${s.vision_model})...")
+                                    s.pending_job = .Some(WorkerJob.Vision {
+                                        photo_paths: move photos,
+                                        vision: VisionConfig {
+                                            api_key: move key,
+                                            model: s.vision_model.clone(),
+                                            tmp_dir: tmp_dir.clone(),
+                                            curl_bin: curl_bin.clone(),
+                                        },
+                                        auto_scan: s.auto_scan_after_vision,
+                                        source: s.price_source,
+                                        browser: BrowserCmd {
+                                            program: browser.program.clone(),
+                                            prefix_args: browser.prefix_args.clone(),
+                                            label: browser.label.clone(),
+                                        },
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    .PickPhotoFolder => {
+                        if !s.is_busy {
+                            let key = load_opencode_key()
+                            if !validate_api_key(key) {
+                                s.has_go_key = false
+                                s.page = .Settings
+                                s.status = tr(l, "Add your OpenCode Go API key in Settings first.", "Сначала добавьте ключ OpenCode Go в Настройках.")
+                            } else if pick_photo_folder() is .Some(dir) {
+                                let photos: Vec<str> = []
+                                collect_images_in_dir(dir, 0u64, mut photos)
+                                if photos.is_empty() {
+                                    s.status = tr(l, "No images (.jpg/.png/.webp) found in folder", "В папке не найдено изображений (.jpg/.png/.webp)")
+                                } else {
+                                    s.is_busy = true
+                                    s.busy_label = tr(l, "AI SCANNING FOLDER...", "ИИ РАСПОЗНАЁТ ПАПКУ...")
+                                    s.progress_done = 0u64
+                                    s.progress_total = photos.len()
+                                    if s.auto_scan_after_vision {
+                                        s.results.clear()
+                                    }
+                                    s.status = tr(l, "Found ${photos.len()} photo(s). Starting OpenCode Go (${s.vision_model})...", "Найдено ${photos.len()} фото. Запускаю OpenCode Go (${s.vision_model})...")
+                                    s.pending_job = .Some(WorkerJob.Vision {
+                                        photo_paths: move photos,
+                                        vision: VisionConfig {
+                                            api_key: move key,
+                                            model: s.vision_model.clone(),
+                                            tmp_dir: tmp_dir.clone(),
+                                            curl_bin: curl_bin.clone(),
+                                        },
+                                        auto_scan: s.auto_scan_after_vision,
+                                        source: s.price_source,
+                                        browser: BrowserCmd {
+                                            program: browser.program.clone(),
+                                            prefix_args: browser.prefix_args.clone(),
+                                            label: browser.label.clone(),
+                                        },
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    .LoadSample => {
+                        if !s.is_busy {
+                            let added = add_cards_unique(mut s.queue, "Lightning Bolt\nSol Ring\nOath of Liliana")
+                            s.status = tr(l, "Loaded sample ($added card(s))", "Загружен пример ($added новых карт)")
+                        }
+                    }
+                    .ClearQueue => {
+                        if !s.is_busy {
+                            s.queue.clear()
+                            s.status = tr(l, "Queue cleared", "Очередь очищена")
+                        }
+                    }
+                    .RemoveCard { idx } => {
+                        if !s.is_busy && idx < s.queue.len() {
+                            let _ = try { s.queue.remove(idx)? } catch { std.NotFound {} => QueueItem { name: "" } }
+                        }
+                    }
+                    .StartScan => {
+                        if !s.is_busy {
+                            if !s.input.value.trim().is_empty() {
+                                let _ = add_cards_unique(mut s.queue, s.input.value)
+                                s.input.set("")
+                            }
+                            if !s.queue.is_empty() {
+                                s.is_busy = true
+                                s.busy_label = tr(l, "SCANNING PRICES...", "СКАНИРОВАНИЕ ЦЕН...")
+                                s.results.clear()
+                                s.progress_done = 0u64
+                                s.progress_total = s.queue.len()
+                                s.status = tr(l, "Scanning ${s.queue.len()} card(s)...", "Запуск сканирования (${s.queue.len()} карт)...")
+                                let items: Vec<QueueItem> = []
+                                for q in s.queue { items.push(q.clone()) }
+                                s.pending_job = .Some(WorkerJob.Scan {
+                                    items: move items,
+                                    source: s.price_source,
+                                    curl_bin: curl_bin.clone(),
+                                    browser: BrowserCmd {
+                                        program: browser.program.clone(),
+                                        prefix_args: browser.prefix_args.clone(),
+                                        label: browser.label.clone(),
+                                    },
+                                })
+                            } else {
+                                s.status = tr(l, "Enter at least one card name or upload photos", "Введите хотя бы одно название карты или загрузите фото")
+                            }
+                        }
+                    }
+                    .StopScan => {
+                        if s.is_busy {
+                            s.status = tr(l, "Stopping...", "Остановка...")
+                            s.want_stop = true
+                        }
+                    }
+                    .PollWorker => {
+                        loop {
+                            match ch.try_recv() {
+                                .Ok(ev) => {
+                                    match move ev {
+                                        .Status { text, done, total } => {
+                                            s.status = move text
+                                            s.progress_done = done
+                                            s.progress_total = total
+                                        }
+                                        .VisionFound { items, photo_name, done, total } => {
+                                            let count = items.len()
+                                            for item in items {
+                                                let _ = add_queue_item_merged(mut s.queue, item)
+                                            }
+                                            s.progress_done = done
+                                            s.progress_total = total
+                                            s.status = tr(l, "Photo $photo_name ($done/$total): found $count card(s)", "Фото $photo_name ($done/$total): найдено $count карт")
+                                        }
+                                        .VisionError { photo_name, error, done, total } => {
+                                            s.progress_done = done
+                                            s.progress_total = total
+                                            s.status = tr(l, "AI error ($photo_name): $error", "Ошибка ИИ ($photo_name): $error")
+                                        }
+                                        .CardDone { result, done, total } => {
+                                            s.busy_label = tr(l, "SCANNING PRICES...", "СКАНИРОВАНИЕ ЦЕН...")
+                                            s.results.push(move result)
+                                            s.progress_done = done
+                                            s.progress_total = total
+                                        }
+                                        .Finished { report_file, report_path, stopped, summary } => {
+                                            s.is_busy = false
+                                            let _ = stopped
+                                            if report_file is .Some(rf) {
+                                                s.last_report_file = .Some(rf.clone())
+                                                s.last_report_path = move report_path
+                                                s.status = "$summary · results/$rf"
+                                            } else {
+                                                s.status = move summary
+                                            }
+                                        }
+                                        .UpdateChecked { info } => {
+                                            s.checking_update = false
+                                            match move info {
+                                                .Ok(upd) => {
+                                                    if upd.has_update {
+                                                        s.update_status = tr(l, "New version v${upd.latest_version} is available (current: v$APP_VERSION).", "Доступна новая версия v${upd.latest_version} (текущая: v$APP_VERSION).")
+                                                    } else {
+                                                        s.update_status = tr(l, "You are on the latest version (v$APP_VERSION).", "У вас установлена последняя версия (v$APP_VERSION).")
+                                                    }
+                                                    s.update_info = .Some(move upd)
+                                                }
+                                                .Err(err) => {
+                                                    s.update_status = tr(l, "Update check skipped: $err", "Проверка обновлений: $err")
+                                                }
+                                            }
+                                        }
+                                        .UpdateDownloaded { staged_path } => {
+                                            s.downloading_update = false
+                                            match move staged_path {
+                                                .Ok(staged) => {
+                                                    let target = abs_path_from_cwd("./mtg_scraper.exe")
+                                                    match schedule_self_replace_and_restart(staged, target, tmp_dir.clone()) {
+                                                        .Ok(_) => {
+                                                            s.update_status = tr(l, "Update installed! Restarting...", "Обновление установлено! Перезапуск...")
+                                                            s.want_exit = true
+                                                        }
+                                                        .Err(err) => {
+                                                            s.update_status = tr(l, "Failed to apply update: $err", "Ошибка установки обновления: $err")
+                                                        }
+                                                    }
+                                                }
+                                                .Err(err) => {
+                                                    s.update_status = tr(l, "Download failed: $err", "Ошибка скачивания: $err")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .Err(_) => break
+                            }
+                        }
+                    }
+                    .OpenScanner => {
+                        s.page = .Scanner
+                        s.show_cardplace_consent = false
+                    }
+                    .OpenSettings => {
+                        s.page = .Settings
+                    }
+                    .SetLang { lang } => {
+                        s.lang = lang
+                        let _ = save_app_lang(lang)
+                        s.status = tr(lang, "Language switched to English", "Язык интерфейса: Русский")
+                    }
+                    .SelectScryfall => {
+                        if !s.is_busy {
+                            s.price_source = .Scryfall
+                            s.show_cardplace_consent = false
+                            let _saved = save_price_source(.Scryfall)
+                            s.status = tr(l, "Price source: Scryfall API (USD, official)", "Источник цен: Scryfall API (USD, официальный)")
+                        }
+                    }
+                    .RequestCardplace => {
+                        if !s.is_busy {
+                            if s.cardplace_consent {
+                                s.price_source = .Cardplace
+                                s.show_cardplace_consent = false
+                                let _saved = save_price_source(.Cardplace)
+                                s.status = tr(l, "Price source: cardplace.net (RUB, opt-in)", "Источник цен: cardplace.net (RUB, с согласия)")
+                            } else {
+                                s.show_cardplace_consent = true
+                                s.status = tr(l, "Please confirm personal non-commercial use to enable cardplace.net", "Подтвердите личное некоммерческое использование для подключения cardplace.net")
+                            }
+                        }
+                    }
+                    .ConfirmCardplaceConsent => {
+                        if !s.is_busy {
+                            let _c = save_cardplace_consent(true)
+                            let _s = save_price_source(.Cardplace)
+                            s.cardplace_consent = true
+                            s.price_source = .Cardplace
+                            s.show_cardplace_consent = false
+                            s.status = tr(l, "Consent saved. Switched to cardplace.net (RUB).", "Согласие сохранено. Активен источник cardplace.net (RUB).")
+                        }
+                    }
+                    .CancelCardplaceConsent => {
+                        s.show_cardplace_consent = false
+                        s.status = tr(l, "Staying on official Scryfall API (USD)", "Остаёмся на официальном Scryfall API (USD)")
+                    }
+                    .RevokeCardplaceConsent => {
+                        if !s.is_busy {
+                            let _r = save_cardplace_consent(false)
+                            s.cardplace_consent = false
+                            s.price_source = .Scryfall
+                            s.show_cardplace_consent = false
+                            s.status = tr(l, "cardplace.net consent revoked. Active source: Scryfall API (USD).", "Согласие для cardplace.net отозвано. Активен Scryfall API (USD).")
+                        }
+                    }
+                    .PasteGoKey => {
+                        if !s.is_busy {
+                            match read_clipboard_text() {
+                                .Some(raw) => {
+                                    if save_opencode_key(raw) {
+                                        s.has_go_key = true
+                                        s.status = tr(l, "OpenCode Go API key saved locally.", "Ключ OpenCode Go сохранён локально.")
+                                    } else {
+                                        s.status = tr(l, "Invalid key in clipboard (12+ chars, no spaces)", "В буфере некорректный ключ (от 12 символов без пробелов)")
+                                    }
+                                }
+                                .None => {
+                                    s.status = tr(l, "Clipboard is empty — copy your OpenCode Go key first", "Буфер обмена пуст — сначала скопируйте ключ OpenCode Go")
+                                }
+                            }
+                        }
+                    }
+                    .ClearGoKey => {
+                        if !s.is_busy {
+                            let _removed = clear_opencode_key()
+                            s.has_go_key = false
+                            s.status = tr(l, "Saved OpenCode Go key removed", "Сохранённый ключ OpenCode Go удалён")
+                        }
+                    }
+                    .CycleVisionModel => {
+                        if !s.is_busy {
+                            let models = vision_models()
+                            let next_idx: u64 = 0u64
+                            for i in 0..models.len() {
+                                if models[i] == s.vision_model {
+                                    next_idx = (i + 1u64) % models.len()
+                                    break
+                                }
+                            }
+                            s.vision_model = models[next_idx].clone()
+                            let _saved = save_vision_model(s.vision_model)
+                            s.status = tr(l, "Vision model: ${s.vision_model}", "Выбрана vision-модель: ${s.vision_model}")
+                        }
+                    }
+                    .ToggleAutoScan => {
+                        if !s.is_busy {
+                            s.auto_scan_after_vision = !s.auto_scan_after_vision
+                        }
+                    }
+                    .SetSort { mode } => {
+                        s.sort_mode = mode
+                    }
+                    .OpenLink { url } => {
+                        if !open_external_url(url) {
+                            s.status = tr(l, "Failed to open link in browser", "Не удалось открыть ссылку в браузере")
+                        }
+                    }
+                    .OpenReport => {
+                        if s.last_report_path is .Some(p) {
+                            let abs = abs_path_from_cwd(p)
+                            if !open_in_explorer(abs, true) {
+                                s.status = tr(l, "Failed to open report file", "Не удалось открыть файл отчёта")
+                            }
+                        }
+                    }
+                    .OpenResultsDir => {
+                        let _made = (try std.sys.Fs.make_dir_all("./results")).is_ok()
+                        let abs = abs_path_from_cwd("./results")
+                        if !open_in_explorer(abs, false) {
+                            s.status = tr(l, "Failed to open results folder", "Не удалось открыть папку results")
+                        }
+                    }
+                    .CheckUpdates => {
+                        if !s.is_busy && !s.checking_update && !s.downloading_update {
+                            s.checking_update = true
+                            s.update_status = tr(l, "Checking GitHub Releases...", "Проверяю GitHub Releases...")
+                            s.pending_job = .Some(WorkerJob.CheckUpdate { curl_bin: curl_bin.clone() })
+                        }
+                    }
+                    .InstallUpdate => {
+                        if !s.is_busy && !s.downloading_update {
+                            if s.update_info is .Some(info) {
+                                if info.has_update && !info.download_url.is_empty() {
+                                    s.downloading_update = true
+                                    s.update_status = tr(l, "Downloading v${info.latest_version}...", "Скачиваю v${info.latest_version}...")
+                                    s.pending_job = .Some(WorkerJob.DownloadUpdate {
+                                        curl_bin: curl_bin.clone(),
+                                        download_url: info.download_url.clone(),
+                                        tmp_dir: tmp_dir.clone(),
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) {
+            if state.want_exit {
+                break
+            }
+            if state.want_stop {
+                state.want_stop = false
+                cancel_flag.with(|a| a.store(true, .Release))
+            }
+
+            let next_job = std.mem.replace(mut state.pending_job, .None)
+            if move next_job is .Some(job) {
+                loop {
+                    if ch.try_recv() is .Err(_) { break }
+                }
+                cancel_flag.with(|a| a.store(false, .Release))
+                let _ = job_ch.try_send(move job)
+            }
+        }
+
+        cancel_flag.with(|a| a.store(true, .Release))
+        std.sync.Channel.close(job_ch)
+        let _ = std.tasks.Task.join_ok(move worker)
+    }
+
+    0u8
+}

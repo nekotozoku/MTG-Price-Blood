@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="MTG Price — Blood Edition (Русская версия)">
+  <defs>
+    <pattern id="pxgrid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#110002" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#140003"/>
+      <stop offset="100%" stop-color="#050001"/>
+    </linearGradient>
+    <clipPath id="frameClip">
+      <rect x="0" y="0" width="1280" height="360"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frameClip)" shape-rendering="crispEdges">
+    <rect width="1280" height="360" fill="#000000"/>
+    <rect width="1280" height="360" fill="url(#pxgrid)"/>
+
+    <rect x="2" y="2" width="1276" height="356" fill="none" stroke="#6B000A" stroke-width="4"/>
+    <rect x="10" y="10" width="1260" height="340" fill="none" stroke="#240004" stroke-width="2"/>
+    <path d="M0 0 H30 V6 H6 V30 H0 Z M1280 0 H1250 V6 H1274 V30 H1280 Z M0 360 H30 V354 H6 V330 H0 Z M1280 360 H1250 V354 H1274 V330 H1280 Z" fill="#FF1428"/>
+
+    <!-- Top arterial blood ceiling bar -->
+    <rect x="6" y="6" width="1268" height="8" fill="#D90416"/>
+    <rect x="-180" y="6" width="180" height="8" fill="#FF1428">
+      <animate attributeName="x" from="-180" to="1320" dur="2.6s" repeatCount="indefinite"/>
+    </rect>
+
+    <!-- Jagged pixel blood stalactites -->
+    <g fill="#D90416">
+      <rect x="24" y="14" width="6" height="18"/><rect x="30" y="14" width="6" height="10"/>
+      <rect x="72" y="14" width="6" height="28"/><rect x="78" y="14" width="6" height="14"/>
+      <rect x="128" y="14" width="6" height="20"/><rect x="174" y="14" width="6" height="34"/>
+      <rect x="180" y="14" width="6" height="16"/><rect x="236" y="14" width="6" height="22"/>
+      <rect x="290" y="14" width="6" height="38"/><rect x="296" y="14" width="6" height="18"/>
+      <rect x="352" y="14" width="6" height="16"/><rect x="410" y="14" width="6" height="30"/>
+      <rect x="468" y="14" width="6" height="22"/><rect x="524" y="14" width="6" height="40"/>
+      <rect x="530" y="14" width="6" height="18"/><rect x="588" y="14" width="6" height="24"/>
+      <rect x="646" y="14" width="6" height="32"/><rect x="708" y="14" width="6" height="18"/>
+      <rect x="764" y="14" width="6" height="36"/><rect x="770" y="14" width="6" height="14"/>
+      <rect x="830" y="14" width="6" height="24"/><rect x="892" y="14" width="6" height="32"/>
+      <rect x="954" y="14" width="6" height="18"/><rect x="1016" y="14" width="6" height="36"/>
+      <rect x="1084" y="14" width="6" height="24"/><rect x="1146" y="14" width="6" height="30"/>
+      <rect x="1208" y="14" width="6" height="20"/><rect x="1244" y="14" width="6" height="28"/>
+    </g>
+    <g fill="#7A000B">
+      <rect x="24" y="32" width="6" height="6"/><rect x="72" y="42" width="6" height="6"/>
+      <rect x="174" y="48" width="6" height="6"/><rect x="290" y="52" width="6" height="6"/>
+      <rect x="410" y="44" width="6" height="6"/><rect x="524" y="54" width="6" height="6"/>
+      <rect x="646" y="46" width="6" height="6"/><rect x="764" y="50" width="6" height="6"/>
+      <rect x="892" y="46" width="6" height="6"/><rect x="1016" y="50" width="6" height="6"/>
+      <rect x="1146" y="44" width="6" height="6"/><rect x="1244" y="42" width="6" height="6"/>
+    </g>
+
+    <!-- Animated falling blood-red 6x6 pixel droplets -->
+    <g>
+      <rect x="72" y="46" width="6" height="6" fill="#FF1428">
+        <animate attributeName="y" values="46;340" dur="2.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.2s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="174" y="52" width="6" height="6" fill="#D90416">
+        <animate attributeName="y" values="52;340" dur="2.9s" begin="0.7s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.9s" begin="0.7s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="290" y="56" width="6" height="6" fill="#FF1428">
+        <animate attributeName="y" values="56;340" dur="1.9s" begin="0.3s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="1.9s" begin="0.3s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="410" y="48" width="6" height="6" fill="#D90416">
+        <animate attributeName="y" values="48;340" dur="3.1s" begin="1.1s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="3.1s" begin="1.1s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="524" y="58" width="6" height="6" fill="#FF1428">
+        <animate attributeName="y" values="58;340" dur="2.4s" begin="0.5s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.4s" begin="0.5s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="646" y="50" width="6" height="6" fill="#D90416">
+        <animate attributeName="y" values="50;340" dur="2.7s" begin="1.4s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.7s" begin="1.4s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="764" y="54" width="6" height="6" fill="#FF1428">
+        <animate attributeName="y" values="54;340" dur="2.1s" begin="0.9s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.1s" begin="0.9s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="892" y="50" width="6" height="6" fill="#D90416">
+        <animate attributeName="y" values="50;340" dur="2.6s" begin="0.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.6s" begin="0.2s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="1146" y="48" width="6" height="6" fill="#FF1428">
+        <animate attributeName="y" values="48;340" dur="2.3s" begin="1.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.3s" begin="1.2s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="1244" y="46" width="6" height="6" fill="#D90416">
+        <animate attributeName="y" values="46;340" dur="2.8s" begin="0.4s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.82;1" dur="2.8s" begin="0.4s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Left Clean Pixel Crimson Diamond Emblem (9x9 @ 8px, no dripping blood) -->
+    <g transform="translate(64, 108)">
+      <rect x="32" y="0" width="8" height="8" fill="#FF1428"/>
+      <rect x="24" y="8" width="8" height="8" fill="#FF1428"/><rect x="32" y="8" width="8" height="8" fill="#D90416"/><rect x="40" y="8" width="8" height="8" fill="#7A000B"/>
+      <rect x="16" y="16" width="8" height="8" fill="#FF1428"/><rect x="24" y="16" width="8" height="8" fill="#FFFFFF"/><rect x="32" y="16" width="8" height="8" fill="#FF1428"/><rect x="40" y="16" width="8" height="8" fill="#D90416"/><rect x="48" y="16" width="8" height="8" fill="#7A000B"/>
+      <rect x="8" y="24" width="8" height="8" fill="#D90416"/><rect x="16" y="24" width="8" height="8" fill="#FFFFFF"/><rect x="24" y="24" width="8" height="8" fill="#FF1428"/><rect x="32" y="24" width="8" height="8" fill="#D90416"/><rect x="40" y="24" width="8" height="8" fill="#D90416"/><rect x="48" y="24" width="8" height="8" fill="#7A000B"/><rect x="56" y="24" width="8" height="8" fill="#7A000B"/>
+      <rect x="0" y="32" width="8" height="8" fill="#D90416"/><rect x="8" y="32" width="8" height="8" fill="#FF1428"/><rect x="16" y="32" width="8" height="8" fill="#FF1428"/><rect x="24" y="32" width="8" height="8" fill="#D90416"/><rect x="32" y="32" width="8" height="8" fill="#D90416"/><rect x="40" y="32" width="8" height="8" fill="#7A000B"/><rect x="48" y="32" width="8" height="8" fill="#7A000B"/><rect x="56" y="32" width="8" height="8" fill="#7A000B"/><rect x="64" y="32" width="8" height="8" fill="#7A000B"/>
+      <rect x="8" y="40" width="8" height="8" fill="#D90416"/><rect x="16" y="40" width="8" height="8" fill="#D90416"/><rect x="24" y="40" width="8" height="8" fill="#D90416"/><rect x="32" y="40" width="8" height="8" fill="#7A000B"/><rect x="40" y="40" width="8" height="8" fill="#7A000B"/><rect x="48" y="40" width="8" height="8" fill="#7A000B"/><rect x="56" y="40" width="8" height="8" fill="#7A000B"/>
+      <rect x="16" y="48" width="8" height="8" fill="#D90416"/><rect x="24" y="48" width="8" height="8" fill="#7A000B"/><rect x="32" y="48" width="8" height="8" fill="#7A000B"/><rect x="40" y="48" width="8" height="8" fill="#7A000B"/><rect x="48" y="48" width="8" height="8" fill="#7A000B"/>
+      <rect x="24" y="56" width="8" height="8" fill="#7A000B"/><rect x="32" y="56" width="8" height="8" fill="#7A000B"/><rect x="40" y="56" width="8" height="8" fill="#7A000B"/>
+      <rect x="32" y="64" width="8" height="8" fill="#7A000B"/>
+    </g>
+
+    <!-- Main Hero Typography (RU) -->
+    <g font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-weight="900">
+      <text x="168" y="148" font-size="60" letter-spacing="4" fill="#6B000A">MTG PRICE</text>
+      <text x="164" y="144" font-size="60" letter-spacing="4" fill="#FFFFFF">MTG PRICE</text>
+      <text x="546" y="144" font-size="38" letter-spacing="3" fill="#FF1428">// BLOOD EDITION</text>
+    </g>
+
+    <rect x="164" y="164" width="760" height="4" fill="#3D0006"/>
+    <rect x="164" y="164" width="120" height="4" fill="#FF1428">
+      <animate attributeName="x" values="164;804;164" dur="3.4s" repeatCount="indefinite"/>
+    </rect>
+
+    <text x="164" y="202" font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-size="17" font-weight="700" letter-spacing="1" fill="#FFFFFF">
+      НАТИВНЫЙ D3D12 СКАНЕР ЦЕН И ИИ-РАСПОЗНАВАНИЯ КАРТ MAGIC: THE GATHERING
+    </text>
+    <text x="164" y="230" font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-size="14" letter-spacing="0.8" fill="#CFCFCF">
+      БЕЗ ELECTRON  ·  2.3 МБ EXE  ·  SCRYFALL API (ПО УМОЛЧ.)  ·  OPENCODE GO VISION
+    </text>
+
+    <!-- Tech pills -->
+    <g font-family="'Consolas','Cascadia Mono','Courier New',monospace" font-size="13" font-weight="700">
+      <rect x="164" y="262" width="144" height="32" fill="#0B0001" stroke="#D90416" stroke-width="2"/>
+      <rect x="174" y="274" width="6" height="6" fill="#FF1428"/>
+      <text x="188" y="283" fill="#FFFFFF">BLOOD 0.0.25</text>
+
+      <rect x="322" y="262" width="148" height="32" fill="#0B0001" stroke="#D90416" stroke-width="2"/>
+      <rect x="332" y="274" width="6" height="6" fill="#FF1428"/>
+      <text x="346" y="283" fill="#FFFFFF">DIRECT3D 12</text>
+
+      <rect x="484" y="262" width="166" height="32" fill="#0B0001" stroke="#D90416" stroke-width="2"/>
+      <rect x="494" y="274" width="6" height="6" fill="#FF1428"/>
+      <text x="508" y="283" fill="#FFFFFF">SCRYFALL API</text>
+
+      <rect x="664" y="262" width="180" height="32" fill="#D90416" stroke="#FF1428" stroke-width="2"/>
+      <text x="680" y="283" fill="#FFFFFF">ИИ ПО ФОТО КАРТ</text>
+    </g>
+
+    <!-- Right Showcase: Pixel-Art MTG Blood Card -->
+    <g transform="translate(1010, 62)">
+      <rect x="0" y="0" width="194" height="248" fill="url(#cardBg)" stroke="#D90416" stroke-width="4"/>
+      <rect x="8" y="8" width="178" height="232" fill="none" stroke="#520008" stroke-width="2"/>
+      <rect x="14" y="14" width="166" height="26" fill="#180003" stroke="#7A000B" stroke-width="2"/>
+      <text x="22" y="32" font-family="'Consolas','Courier New',monospace" font-size="12" font-weight="700" fill="#FFFFFF">LIGHTNING BOLT</text>
+      <rect x="158" y="20" width="14" height="14" fill="#FF1428"/>
+      <rect x="162" y="24" width="6" height="6" fill="#FFFFFF"/>
+
+      <rect x="14" y="48" width="166" height="114" fill="#040001" stroke="#7A000B" stroke-width="2"/>
+      <rect x="30" y="54" width="4" height="10" fill="#7A000B">
+        <animate attributeName="y" values="54;146" dur="1.6s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="54" y="54" width="4" height="12" fill="#D90416">
+        <animate attributeName="y" values="54;146" dur="2.1s" begin="0.4s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="136" y="54" width="4" height="10" fill="#D90416">
+        <animate attributeName="y" values="54;146" dur="1.8s" begin="0.8s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="158" y="54" width="4" height="12" fill="#7A000B">
+        <animate attributeName="y" values="54;146" dur="2.3s" begin="0.2s" repeatCount="indefinite"/>
+      </rect>
+      <g transform="translate(70, 74)">
+        <animate attributeName="opacity" values="0.80;1;0.80" dur="2.0s" repeatCount="indefinite"/>
+        <rect x="24" y="0" width="6" height="6" fill="#FF1428"/>
+        <rect x="18" y="6" width="6" height="6" fill="#FF1428"/><rect x="24" y="6" width="6" height="6" fill="#D90416"/><rect x="30" y="6" width="6" height="6" fill="#7A000B"/>
+        <rect x="12" y="12" width="6" height="6" fill="#FFFFFF"/><rect x="18" y="12" width="12" height="6" fill="#FF1428"/><rect x="30" y="12" width="12" height="6" fill="#D90416"/>
+        <rect x="6" y="18" width="18" height="6" fill="#FF1428"/><rect x="24" y="18" width="24" height="6" fill="#D90416"/>
+        <rect x="12" y="24" width="12" height="6" fill="#D90416"/><rect x="24" y="24" width="18" height="6" fill="#7A000B"/>
+        <rect x="18" y="30" width="18" height="6" fill="#7A000B"/>
+        <rect x="24" y="36" width="6" height="6" fill="#7A000B"/>
+      </g>
+
+      <rect x="14" y="168" width="166" height="22" fill="#180003" stroke="#7A000B" stroke-width="2"/>
+      <text x="22" y="183" font-family="'Consolas','Courier New',monospace" font-size="10" font-weight="700" fill="#FF1428">ИИ-ФОТО · 99.4% · FOIL</text>
+
+      <rect x="14" y="196" width="166" height="38" fill="#0B0001" stroke="#520008" stroke-width="2"/>
+      <text x="22" y="212" font-family="'Consolas','Courier New',monospace" font-size="11" font-weight="700" fill="#FFFFFF">МИН $0.61 · СРЕД $39.97</text>
+      <text x="22" y="227" font-family="'Consolas','Courier New',monospace" font-size="10" fill="#CFCFCF">SCRYFALL API · ОФИЦ.</text>
+    </g>
+  </g>
+</svg>
