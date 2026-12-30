@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/nekotozoku/mtg-price-blood.svg)](https://bloodpkg.org/pkg/nekotozoku/mtg-price-blood/)
+
 <p align="center">
   <a href="docs/assets/presentation.mp4">
     <img src="docs/assets/cover.svg" width="100%" alt="MTG Price // Blood Edition — Native D3D12 MTG Price & AI Vision Scanner">
